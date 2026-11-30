@@ -20,7 +20,7 @@ frappe.pages['messages'].on_page_load = function (wrapper) {
 
     var frame = document.createElement('iframe');
     frame.title = 'Messages';
-    frame.setAttribute('allow', 'camera; microphone');
+    frame.setAttribute('allow', 'camera; microphone; display-capture; autoplay; fullscreen');
     frame.style.width = '100%';
     frame.style.height = '100vh';
     frame.style.border = '0';

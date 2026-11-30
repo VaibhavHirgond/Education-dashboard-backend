@@ -1,10 +1,16 @@
+import base64
+import hashlib
+import hmac
 import io
+import json
 import re
+import secrets
+import time
 import zipfile
 from urllib.parse import parse_qs, quote, urlparse
 
 import frappe
-from frappe.utils import cint, get_fullname, now_datetime
+from frappe.utils import add_to_date, cint, get_datetime, get_fullname, now_datetime
 from frappe.utils.file_manager import get_content_hash, save_file_on_filesystem
 
 
@@ -21,6 +27,7 @@ HTML_TAG_PATTERN = re.compile(r"<[^>]*>")
 REMOVED_MEMBER_DOCTYPE = "Message Group Removed Member"
 MESSAGE_GROUP_MEMBER_DOCTYPE = "Message Group Member"
 MESSAGE_SEND_RULE_AUDIT_DOCTYPE = "Message Send Rule Audit"
+MESSAGE_GROUP_ADMIN_AUDIT_DOCTYPE = "Message Group Admin Audit"
 SEND_MODE_EVERYONE = "everyone"
 SEND_MODE_ADMINS_INSTRUCTORS = "admins_instructors"
 SEND_MODE_SELECTED = "selected"
@@ -32,7 +39,19 @@ MAX_VIDEO_SIZE = 25 * 1024 * 1024
 MAX_AUDIO_SIZE = 10 * 1024 * 1024
 MAX_DOCUMENT_SIZE = 15 * 1024 * 1024
 AUDIO_WEBM_MIME = "audio/webm"
-MESSAGE_TYPES = ["text", "image", "video", "audio", "file", "contact", "poll", "sticker"]
+MESSAGE_TYPES = ["text", "image", "video", "audio", "file", "contact", "poll", "sticker", "system", "meeting"]
+MEETING_DOCTYPE = "Message Group Meeting"
+MEETING_POLICIES = ["group_admins", "all_members"]
+MEETING_TYPES = ["Video", "Audio"]
+MEETING_PROVIDERS = ["Jitsi", "External link"]
+MEETING_STATUSES = ["Scheduled", "Live", "Ended", "Cancelled"]
+EXTERNAL_MEETING_HOSTS = ["meet.google.com", "teams.microsoft.com", "teams.live.com"]
+JITSI_DOMAIN_DEFAULT = "meet.jit.si"
+JITSI_TOKEN_LIFETIME_SECONDS = 3600
+MEETING_JOIN_LEAD_MINUTES = 10
+MEETING_REMINDER_MINUTES = 15
+MEETING_MISSED_HOURS = 1
+MEETING_AUTO_END_HOURS = 6
 ALLOWED_STICKERS = ["😀", "😂", "😍", "😎", "🥳", "😊", "👍", "👏", "🙏", "❤️", "🎉", "🌟"]
 ALLOWED_EXTENSIONS = {
     "image": ["jpg", "jpeg", "png", "gif", "webp"],
@@ -588,7 +607,7 @@ def _group_doc(group, fields=None):
     if not group:
         return None
     if fields is None:
-        fields = ["name", "group_name", "group_type", "student_group", "owner", "description", "is_default", "send_mode"]
+        fields = ["name", "group_name", "group_type", "student_group", "owner", "description", "is_default", "send_mode", "meeting_policy"]
     return frappe.db.get_value("Message Group", group, fields, as_dict=True)
 
 
@@ -705,6 +724,131 @@ def _can_delete_custom_group(user, group_doc):
     if not user or user == "Guest" or group_doc.group_type != CUSTOM_GROUP_TYPE:
         return False
     return bool(group_doc.owner == user or _is_message_admin(user))
+
+
+def _get_stored_group_admin_rows(group):
+    rows = _get_custom_group_members(group)
+    result = []
+    i = 0
+    while i < len(rows):
+        if cint(rows[i].get("is_admin")) and rows[i].get("user"):
+            result.append(rows[i])
+        i = i + 1
+    return result
+
+
+def _get_group_admins(group_doc=None, group=None):
+    group_doc = group_doc or _group_doc(group)
+    if not group_doc:
+        return []
+    group_name = group_doc.get("name") or group or ""
+    group_type = str(group_doc.get("group_type") or "")
+    class_instructors = []
+    stored_admin_rows = []
+    if group_type == "Class":
+        class_instructors = _get_class_group_instructor_users(group_doc)
+    elif group_type == CUSTOM_GROUP_TYPE:
+        stored_admin_rows = _get_stored_group_admin_rows(group_name)
+    admins = []
+    seen = {}
+    members = _get_group_member_users(group_name)
+    i = 0
+    while i < len(members):
+        user = members[i]
+        source = ""
+        if group_type == CUSTOM_GROUP_TYPE:
+            j = 0
+            while j < len(stored_admin_rows):
+                if stored_admin_rows[j].get("user") == user:
+                    source = "group admin"
+                    break
+                j = j + 1
+        elif is_staff_message_role(user):
+            source = "Admin role"
+        elif group_type == "Class" and user in class_instructors:
+            source = "Instructor of this class"
+        if source and not seen.get(user):
+            seen[user] = 1
+            admins.append({"user": user, "source": source})
+        i = i + 1
+    return admins
+
+
+def _is_group_admin(user, group_doc=None, group=None):
+    admins = _get_group_admins(group_doc, group)
+    i = 0
+    while i < len(admins):
+        if admins[i].get("user") == user:
+            return True
+        i = i + 1
+    return False
+
+
+def _can_manage_group_admins(user, group_doc=None, group=None):
+    if not user or user == "Guest":
+        return False
+    group_doc = group_doc or _group_doc(group)
+    if not group_doc:
+        return False
+    if str(group_doc.get("group_type") or "") != CUSTOM_GROUP_TYPE:
+        return False
+    if not is_group_member(user, group_doc.get("name")):
+        return False
+    if is_staff_message_role(user):
+        return True
+    rows = _get_stored_group_admin_rows(group_doc.get("name"))
+    i = 0
+    while i < len(rows):
+        if rows[i].get("user") == user:
+            return True
+        i = i + 1
+    return False
+
+
+def _get_meeting_policy(group_doc):
+    try:
+        has_field = bool(frappe.get_meta("Message Group").get_field("meeting_policy"))
+    except Exception:
+        has_field = False
+    if not has_field:
+        return "group_admins"
+    policy = group_doc.get("meeting_policy")
+    if not policy and group_doc.get("name"):
+        policy = frappe.db.get_value("Message Group", group_doc.get("name"), "meeting_policy")
+    policy = str(policy or "group_admins")
+    if policy not in ("group_admins", "all_members"):
+        return "group_admins"
+    return policy
+
+
+def _get_group_rights(user, group_doc):
+    member = bool(user and user != "Guest" and is_group_member(user, group_doc.get("name")))
+    admin = _is_group_admin(user, group_doc)
+    staff = is_staff_message_role(user)
+    policy = _get_meeting_policy(group_doc)
+    can_join_meeting = member
+    can_manage_meeting = bool(member and (policy == "all_members" or admin or staff))
+    return {
+        "can_manage_admins": bool(member and _can_manage_group_admins(user, group_doc)),
+        "can_start_meeting": can_manage_meeting,
+        "can_schedule_meeting": can_manage_meeting,
+        "can_join_meeting": can_join_meeting,
+        "can_change_meeting_policy": bool(member and (admin or staff)),
+    }
+
+
+def _require_group_admin_manager(group, action):
+    user = _require_logged_in_user()
+    group_doc = _group_doc(group)
+    if not group_doc:
+        frappe.throw("Group not found.", frappe.DoesNotExistError)
+    if str(group_doc.get("group_type") or "") != CUSTOM_GROUP_TYPE:
+        frappe.throw("Group admins are set automatically for this group.", frappe.PermissionError)
+    if not is_group_member(user, group_doc.name):
+        frappe.throw("You do not have permission to " + action + " in this group.", frappe.PermissionError)
+    if not _can_manage_group_admins(user, group_doc):
+        frappe.throw("Only group admins can " + action + ".", frappe.PermissionError)
+    return user, group_doc
 
 
 def _require_custom_group(group):
@@ -837,6 +981,26 @@ def _get_class_group_member_users(group_doc):
     return members
 
 
+def _get_class_group_instructor_users(group_doc):
+    student_group = _class_group_student_group(group_doc)
+    if not student_group or _class_group_disabled(group_doc):
+        return []
+    instructors = frappe.get_all(
+        "Student Group Instructor",
+        filters={"parent": student_group},
+        pluck="instructor",
+        order_by="name asc",
+    )
+    users = []
+    i = 0
+    while i < len(instructors):
+        user = _user_from_instructor(instructors[i])
+        if user and user not in users:
+            users.append(user)
+        i = i + 1
+    return users
+
+
 def _get_group_member_users(group):
     group_doc = frappe.db.get_value(
         "Message Group",
@@ -899,15 +1063,24 @@ def _get_group_member_details(group):
     details = []
     users = _get_group_member_users(group)
     rules = _get_member_rule_map(group)
+    admin_sources = {}
+    admins = _get_group_admins(group=group)
+    i = 0
+    while i < len(admins):
+        admin_sources[admins[i].get("user")] = admins[i].get("source") or ""
+        i = i + 1
     i = 0
     while i < len(users):
         row = rules.get(users[i]) or {}
+        source = admin_sources.get(users[i]) or ""
         details.append({
             "user": users[i],
             "display_name": _user_display_name(users[i]),
             "role_label": _get_role_label(users[i]),
             "read_only": bool(row.get("read_only")),
             "can_send": bool(row.get("can_send")),
+            "is_group_admin": bool(source),
+            "group_admin_source": source,
         })
         i = i + 1
     return details
@@ -1016,6 +1189,43 @@ def _audit_send_rule_change(changed_by, group, member, setting, old_value, new_v
         "new_value": str(new_value),
         "changed_on": now_datetime(),
     }).insert(ignore_permissions=True)
+
+
+def _audit_group_admin_change(actor, group, target, action):
+    frappe.get_doc({
+        "doctype": MESSAGE_GROUP_ADMIN_AUDIT_DOCTYPE,
+        "group": group,
+        "actor": actor,
+        "target": target,
+        "action": action,
+        "time": now_datetime(),
+    }).insert(ignore_permissions=True)
+
+
+def _post_group_system_message(group, actor, text):
+    doc = frappe.get_doc({
+        "doctype": "Group Message",
+        "group": group,
+        "sender": actor,
+        "message_text": text,
+        "message_type": "system",
+        "sent_at": now_datetime(),
+    })
+    doc.insert(ignore_permissions=True)
+    payload = _serialize_message(doc, actor)
+    payload["group"] = group
+    members = _get_group_member_users(group)
+    i = 0
+    while i < len(members):
+        if members[i] != actor:
+            frappe.publish_realtime(
+                event="group_message_new",
+                message=payload,
+                user=members[i],
+                after_commit=True,
+            )
+        i = i + 1
+    return payload
 
 
 def _publish_group_send_rules_changed(group, actor):
@@ -1170,6 +1380,28 @@ def _message_preview_text(message):
     caption = _plain_preview(data.get("message_text"))
     if msg_type == "sticker":
         return "Sticker"
+    if msg_type == "meeting":
+        meeting_name = data.get("meeting")
+        if isinstance(meeting_name, dict):
+            meeting_data = dict(meeting_name)
+        elif meeting_name and frappe.db.exists(MEETING_DOCTYPE, meeting_name):
+            meeting_data = frappe.db.get_value(
+                MEETING_DOCTYPE,
+                meeting_name,
+                ["status", "meeting_type", "started_at", "ended_at", "duration_minutes"],
+                as_dict=True,
+            ) or {}
+        else:
+            meeting_data = {}
+        kind = "Audio meeting" if str(meeting_data.get("meeting_type") or "").lower() == "audio" else "Video meeting"
+        status = str(meeting_data.get("status") or "")
+        label = kind
+        if status:
+            label = label + " · " + status
+        duration = _meeting_duration_label(meeting_data.get("started_at"), meeting_data.get("ended_at"))
+        if duration:
+            label = label + " · " + duration
+        return _plain_preview(label)
     if caption:
         return caption
     label = "New message"
@@ -1259,6 +1491,82 @@ def _serialize_poll(poll_name, user=None):
     }
 
 
+def _meeting_join_url(meeting):
+    return "/group-meeting?meeting=" + quote(str(meeting or ""), safe="")
+
+
+def _meeting_duration_label(started_at, ended_at):
+    if not started_at or not ended_at:
+        return ""
+    started = get_datetime(started_at)
+    ended = get_datetime(ended_at)
+    if not started or not ended:
+        return ""
+    minutes = int((ended - started).total_seconds() / 60)
+    if minutes < 1:
+        minutes = 1
+    return str(minutes) + " min"
+
+
+def _meeting_summary(meeting):
+    if isinstance(meeting, dict):
+        data = dict(meeting)
+    else:
+        data = frappe.db.get_value(
+            MEETING_DOCTYPE,
+            meeting,
+            [
+                "name",
+                "group",
+                "title",
+                "status",
+                "status_note",
+                "meeting_type",
+                "provider",
+                "room_id",
+                "external_url",
+                "description",
+                "scheduled_start",
+                "scheduled_end",
+                "started_at",
+                "ended_at",
+                "ended_by",
+                "cancelled_by",
+                "duration_minutes",
+                "organiser",
+            ],
+            as_dict=True,
+        ) or {}
+    name = data.get("name") or ""
+    started = str(data.get("started_at") or "")
+    ended = str(data.get("ended_at") or "")
+    return {
+        "name": name,
+        "group": data.get("group") or "",
+        "title": data.get("title") or ("Meeting unavailable" if not name else ""),
+        "status": data.get("status") or ("Unavailable" if not name else "Scheduled"),
+        "status_note": data.get("status_note") or "",
+        "meeting_type": data.get("meeting_type") or "Video",
+        "provider": data.get("provider") or ("Jitsi" if name else ""),
+        "room_id": data.get("room_id") or "",
+        "external_url": data.get("external_url") or "",
+        "description": data.get("description") or "",
+        "scheduled_start": str(data.get("scheduled_start") or ""),
+        "scheduled_end": str(data.get("scheduled_end") or ""),
+        "started_at": started,
+        "ended_at": ended,
+        "ended_by": data.get("ended_by") or "",
+        "ended_by_name": _user_display_name(data.get("ended_by")),
+        "cancelled_by": data.get("cancelled_by") or "",
+        "cancelled_by_name": _user_display_name(data.get("cancelled_by")),
+        "duration_minutes": cint(data.get("duration_minutes")),
+        "duration_label": _meeting_duration_label(started, ended),
+        "organiser": data.get("organiser") or "",
+        "organiser_name": _user_display_name(data.get("organiser")),
+        "join_url": _meeting_join_url(name) if name else "",
+    }
+
+
 def _serialize_message(row, user=None):
     as_dict = getattr(row, "as_dict", None)
     if callable(as_dict):
@@ -1284,6 +1592,7 @@ def _serialize_message(row, user=None):
         "attachment": None,
         "contact": None,
         "poll": None,
+        "meeting": None,
     }
     if data.get("attachment_file"):
         encoded = quote(str(data.get("name") or ""), safe="")
@@ -1304,19 +1613,27 @@ def _serialize_message(row, user=None):
         }
     if data.get("poll") and frappe.db.exists("Group Poll", data.get("poll")):
         item["poll"] = _serialize_poll(data.get("poll"), user)
+    if msg_type == "meeting":
+        meeting_id = data.get("meeting") or ""
+        if not meeting_id and data.get("name"):
+            meeting_id = frappe.db.get_value(MEETING_DOCTYPE, {"message": data.get("name")}, "name") or ""
+        if meeting_id and frappe.db.exists(MEETING_DOCTYPE, meeting_id):
+            item["meeting"] = _meeting_summary(meeting_id)
+        else:
+            item["meeting"] = _meeting_summary({"name": meeting_id, "title": "Meeting unavailable", "status": "Unavailable"})
     return item
 
 
-def _publish_new_message(payload, group, sender):
+def _publish_new_message(payload, group, sender, notification=None):
     members = _get_group_member_users(group)
     event_payload = dict(payload)
     event_payload["group"] = group
     i = 0
     while i < len(members):
         if members[i] != sender:
-            frappe.publish_realtime(event="group_message_new", message=event_payload, user=members[i])
+            frappe.publish_realtime(event="group_message_new", message=event_payload, user=members[i], after_commit=True)
         i = i + 1
-    _notify_group_members(sender, _user_display_name(sender), group, payload)
+    _notify_group_members(sender, _user_display_name(sender), group, payload, notification)
 
 
 def _delete_message_related(doc):
@@ -1391,6 +1708,8 @@ def _last_group_message(group, user=None):
         "Group Message",
         filters=filters,
         fields=[
+            "name",
+            "meeting",
             "message_text",
             "message_type",
             "file_name",
@@ -1422,7 +1741,7 @@ def get_my_groups():
     groups = frappe.get_all(
         "Message Group",
         filters={},
-        fields=["name", "group_name", "group_type", "is_default", "description", "owner", "send_mode"],
+        fields=["name", "group_name", "group_type", "is_default", "description", "owner", "send_mode", "meeting_policy"],
         order_by="is_default desc, name asc",
     )
     with_messages = []
@@ -1435,6 +1754,14 @@ def get_my_groups():
             preview, last_at = _last_group_message(g.name, user)
             can_send, send_block_reason = _can_user_send_in_group(user, g.name)
             own_rule = _get_member_rule_row(g.name, user) or {}
+            rights = _get_group_rights(user, g)
+            admin_source = ""
+            admins = _get_group_admins(g)
+            a = 0
+            while a < len(admins) and not admin_source:
+                if admins[a].get("user") == user:
+                    admin_source = admins[a].get("source") or ""
+                a = a + 1
             item = {
                 "name": g.name,
                 "group_name": g.group_name,
@@ -1452,11 +1779,19 @@ def get_my_groups():
                 "can_create_group": _can_create_message_group(user),
                 "can_exit_group": True,
                 "send_mode": str(g.get("send_mode") or SEND_MODE_EVERYONE),
+                "meeting_policy": _get_meeting_policy(g),
                 "current_user_role_label": _get_role_label(user),
                 "current_user_can_send": can_send,
                 "current_user_read_only": bool(own_rule.get("read_only")),
                 "current_user_send_block_reason": send_block_reason,
                 "can_manage_send_rules": _can_manage_send_rules(user, g),
+                "is_group_admin": bool(admin_source),
+                "group_admin_source": admin_source,
+                "can_manage_admins": rights["can_manage_admins"],
+                "can_start_meeting": rights["can_start_meeting"],
+                "can_schedule_meeting": rights["can_schedule_meeting"],
+                "can_join_meeting": rights["can_join_meeting"],
+                "can_change_meeting_policy": rights["can_change_meeting_policy"],
                 "current_user": user,
                 "last_message_text": preview,
                 "last_message_at": last_at,
@@ -1474,7 +1809,7 @@ def get_my_groups():
 
 def get_unread_count_for_group(user, group_name):
     cutoff = _effective_message_cutoff(user, group_name)
-    filters = [["group", "=", group_name], ["sender", "!=", user]]
+    filters = [["group", "=", group_name], ["sender", "!=", user], ["message_type", "!=", "system"]]
     if cutoff:
         filters.append(["creation", ">", cutoff])
     return frappe.db.count("Group Message", filters)
@@ -1549,6 +1884,7 @@ def get_group_messages(group, limit=50, before=None):
             "poll",
             "poll_question",
             "is_voice_note",
+            "meeting",
         ],
         order_by="creation desc",
         limit_page_length=lim
@@ -1570,6 +1906,9 @@ def get_group_send_rules(group):
         "send_mode": str(group_doc.get("send_mode") or SEND_MODE_EVERYONE),
         "can_manage": True,
         "members": _get_group_member_details(group_doc.name),
+        "admins": _get_group_admins(group_doc),
+        "rights": _get_group_rights(user, group_doc),
+        "editable": bool(group_doc.group_type == CUSTOM_GROUP_TYPE),
     }
 
 
@@ -1637,6 +1976,146 @@ def set_group_member_send_restriction(group, member=None, read_only=0):
     frappe.db.commit()
     _publish_group_send_rules_changed(group_doc.name, user)
     return get_group_send_rules(group_doc.name)
+
+
+def _eligible_group_admin_label(user):
+    label = _get_role_label(user)
+    return bool(label == "Admin" or label == "Instructor")
+
+
+def _longest_standing_group_admin_candidate(group, excluded_user):
+    added_on = {}
+    rows = _get_custom_group_members(group)
+    i = 0
+    while i < len(rows):
+        user = rows[i].get("user")
+        if user and user not in added_on:
+            added_on[user] = str(rows[i].get("added_on") or "")
+        i = i + 1
+    candidates = []
+    members = _get_group_member_users(group)
+    i = 0
+    while i < len(members):
+        user = members[i]
+        if user != excluded_user and _eligible_group_admin_label(user):
+            candidates.append({"user": user, "added_on": added_on.get(user, "")})
+        i = i + 1
+    candidates.sort(key=lambda row: (row["added_on"], row["user"]))
+    if not candidates:
+        return ""
+    return candidates[0]["user"]
+
+
+def _auto_promote_after_admin_loss(group, actor, removed_user, forced=False):
+    group_doc = _group_doc(group)
+    if not group_doc or str(group_doc.get("group_type") or "") != CUSTOM_GROUP_TYPE:
+        return ""
+    stored_rows = _get_stored_group_admin_rows(group)
+    was_admin = False
+    remaining_admin = False
+    i = 0
+    while i < len(stored_rows):
+        user = stored_rows[i].get("user")
+        if user == removed_user:
+            was_admin = True
+        elif user:
+            remaining_admin = True
+        i = i + 1
+    if not forced and not was_admin:
+        return ""
+    if remaining_admin:
+        return ""
+    target = _longest_standing_group_admin_candidate(group, removed_user)
+    if not target:
+        return ""
+    row_name = _ensure_member_rule_row(group, target, actor)
+    if not row_name:
+        return ""
+    frappe.db.set_value(MESSAGE_GROUP_MEMBER_DOCTYPE, row_name, "is_admin", 1, update_modified=False)
+    _clear_message_cache()
+    _audit_group_admin_change(actor, group, target, "auto_promote")
+    _post_group_system_message(
+        group,
+        actor,
+        _user_display_name(actor) + " made " + _user_display_name(target) + " a group admin",
+    )
+    return target
+
+
+@frappe.whitelist()
+def get_group_admins(group):
+    user = _require_logged_in_user()
+    group_doc = _group_doc(group)
+    if not group_doc:
+        frappe.throw("Group not found.", frappe.DoesNotExistError)
+    if not is_group_member(user, group_doc.name):
+        frappe.throw("You do not have permission to view this group.", frappe.PermissionError)
+    return {
+        "group": group_doc.name,
+        "admins": _get_group_admins(group_doc),
+        "can_manage": _can_manage_group_admins(user, group_doc),
+        "editable": bool(group_doc.group_type == CUSTOM_GROUP_TYPE),
+    }
+
+
+@frappe.whitelist()
+def promote_group_member(group, member):
+    user, group_doc = _require_group_admin_manager(group, "promote group admins")
+    target = str(member or "").strip()
+    if not target:
+        frappe.throw("Member is required.")
+    if not is_group_member(target, group_doc.name):
+        frappe.throw("That member is not in this group.", frappe.PermissionError)
+    if not _eligible_group_admin_label(target):
+        frappe.throw("Only admins and instructors can be group admins.", frappe.PermissionError)
+    rows = _get_stored_group_admin_rows(group_doc.name)
+    already_admin = False
+    i = 0
+    while i < len(rows):
+        if rows[i].get("user") == target:
+            already_admin = True
+        i = i + 1
+    if not already_admin:
+        row_name = _ensure_member_rule_row(group_doc.name, target, user)
+        if not row_name:
+            frappe.throw("Member row not found.", frappe.DoesNotExistError)
+        frappe.db.set_value(MESSAGE_GROUP_MEMBER_DOCTYPE, row_name, "is_admin", 1, update_modified=False)
+        _clear_message_cache()
+        _audit_group_admin_change(user, group_doc.name, target, "promote")
+        _post_group_system_message(
+            group_doc.name,
+            user,
+            _user_display_name(user) + " made " + _user_display_name(target) + " a group admin",
+        )
+    frappe.db.commit()
+    _publish_group_list_changed(group_doc.name, _get_group_member_users(group_doc.name))
+    return get_group_admins(group_doc.name)
+
+
+@frappe.whitelist()
+def dismiss_group_member(group, member):
+    user, group_doc = _require_group_admin_manager(group, "dismiss group admins")
+    target = str(member or "").strip()
+    if not target:
+        frappe.throw("Member is required.")
+    row_name = _get_explicit_group_member_name(group_doc.name, target)
+    is_admin = False
+    if row_name:
+        is_admin = bool(cint(frappe.db.get_value(MESSAGE_GROUP_MEMBER_DOCTYPE, row_name, "is_admin")))
+    if not is_admin:
+        frappe.throw("That member is not a group admin.", frappe.PermissionError)
+    frappe.db.set_value(MESSAGE_GROUP_MEMBER_DOCTYPE, row_name, "is_admin", 0, update_modified=False)
+    _clear_message_cache()
+    _audit_group_admin_change(user, group_doc.name, target, "dismiss")
+    _post_group_system_message(
+        group_doc.name,
+        user,
+        _user_display_name(target) + " is no longer a group admin",
+    )
+    _auto_promote_after_admin_loss(group_doc.name, user, target, forced=True)
+    frappe.db.commit()
+    _publish_group_list_changed(group_doc.name, _get_group_member_users(group_doc.name))
+    return get_group_admins(group_doc.name)
 
 
 @frappe.whitelist()
@@ -1734,11 +2213,14 @@ def _unread_message_notification(member, group):
     return None
 
 
-def _upsert_message_notification(member, sender, sender_name, group, preview):
+def _upsert_message_notification(member, sender, sender_name, group, preview, notification=None):
     group_name = _group_label(group)
-    subject = "New message in " + str(group_name) + " from " + str(sender_name)
-    description = _plain_preview(sender_name) + ": " + preview
-    link = _notification_link_for(member, group)
+    detail = notification or {}
+    subject = detail.get("subject") or ("New message in " + str(group_name) + " from " + str(sender_name))
+    description = detail.get("description") or (_plain_preview(sender_name) + ": " + preview)
+    link = detail.get("link") or _notification_link_for(member, group)
+    document_type = detail.get("document_type") or None
+    document_name = detail.get("document_name") or None
     existing = _unread_message_notification(member, group)
     if existing:
         frappe.db.set_value("Notification Log", existing, {
@@ -1748,8 +2230,8 @@ def _upsert_message_notification(member, sender, sender_name, group, preview):
             "email_content": description,
             "link": link,
             "app": MESSAGE_NOTIFICATION_APP,
-            "document_type": None,
-            "document_name": None,
+            "document_type": document_type,
+            "document_name": document_name,
             "from_user": sender,
         }, update_modified=False)
         return
@@ -1764,21 +2246,25 @@ def _upsert_message_notification(member, sender, sender_name, group, preview):
         "app": MESSAGE_NOTIFICATION_APP,
         "for_user": member,
         "from_user": sender,
+        "document_type": document_type,
+        "document_name": document_name,
         "read": 0,
     }).insert(ignore_permissions=True)
 
 
-def _notify_group_members(sender, sender_name, group, message):
-    preview = _message_preview(message)
+def _notify_group_members(sender, sender_name, group, message, notification=None):
+    detail = notification or {}
+    preview = detail.get("preview") or _message_preview(message)
     group_name = _group_label(group)
     members = _get_group_member_users(group)
     i = 0
     while i < len(members):
         member = members[i]
-        if member == sender or not _user_enabled(member):
+        skip_sender = bool(not detail.get("include_sender") and sender and member == sender)
+        if skip_sender or not _user_enabled(member):
             i = i + 1
             continue
-        _upsert_message_notification(member, sender, sender_name, group, preview)
+        _upsert_message_notification(member, sender, sender_name, group, preview, notification)
         frappe.publish_realtime(
             event="messages_new_message_toast",
             message={
@@ -1787,7 +2273,7 @@ def _notify_group_members(sender, sender_name, group, message):
                 "sender": sender,
                 "sender_name": sender_name,
                 "preview": preview,
-                "link": _notification_link_for(member, group),
+                "link": detail.get("link") or _notification_link_for(member, group),
             },
             user=member,
             after_commit=True,
@@ -2403,6 +2889,7 @@ def remove_group_member(group, member):
             "removed_by": user,
             "removed_on": now_datetime(),
         }).insert(ignore_permissions=True)
+    _auto_promote_after_admin_loss(group, user, member)
     _clear_message_cache()
     frappe.publish_realtime(
         event="messages_group_access_changed",
@@ -2410,6 +2897,7 @@ def remove_group_member(group, member):
         user=member,
         after_commit=True,
     )
+    _publish_group_list_changed(group, _get_group_member_users(group))
     frappe.db.commit()
     return {"ok": True}
 
@@ -2475,6 +2963,7 @@ def bulk_remove_group_members(group, members):
             }).insert(ignore_permissions=True)
             removed[member] = 1
             succeeded.append(member)
+            _auto_promote_after_admin_loss(group, user, member)
             frappe.publish_realtime(
                 event="messages_group_access_changed",
                 message={"group": group, "user": member, "removed": True},
@@ -2484,6 +2973,7 @@ def bulk_remove_group_members(group, members):
         i = i + 1
     if succeeded:
         _clear_message_cache()
+        _publish_group_list_changed(group, _get_group_member_users(group))
         frappe.db.commit()
     return {
         "requested": requested,
@@ -2708,6 +3198,7 @@ def exit_message_group(group):
     owner = group_doc.owner or ""
     new_owner = ""
     if group_doc.group_type == CUSTOM_GROUP_TYPE:
+        _auto_promote_after_admin_loss(group_doc.name, user, user)
         _remove_custom_group_member(group_doc.name, user)
         _clear_message_cache()
         if group_doc.owner == user:
@@ -2731,6 +3222,7 @@ def exit_message_group(group):
         _upsert_removed_member(group_doc.name, user, user, reason="Left")
     _clear_message_cache()
     _publish_group_access_changed(group_doc.name, user, True)
+    _publish_group_list_changed(group_doc.name, _get_group_member_users(group_doc.name))
     _publish_group_list_changed(group_doc.name, [user])
     if new_owner:
         _publish_group_list_changed(group_doc.name, [new_owner])
@@ -2754,3 +3246,603 @@ def delete_message_group(group):
     _clear_message_cache()
     frappe.db.commit()
     return {"ok": True, "group": group_doc.name}
+
+
+def _meeting_doc(name):
+    if not name:
+        frappe.throw("Meeting is required.")
+    if not frappe.db.exists(MEETING_DOCTYPE, name):
+        frappe.throw("Meeting not found.", frappe.DoesNotExistError)
+    return frappe.get_doc(MEETING_DOCTYPE, name)
+
+
+def _meeting_actor_is_admin(user, group):
+    return bool(_is_message_admin(user) or _is_group_admin(user, group=group))
+
+
+def _require_meeting_organiser(meeting, action):
+    user = _require_logged_in_user()
+    doc = _meeting_doc(meeting)
+    group = doc.get("group")
+    if not is_group_member(user, group):
+        frappe.throw("You do not have permission to " + action + " in this group.", frappe.PermissionError)
+    if doc.get("organiser") != user and not _meeting_actor_is_admin(user, group):
+        frappe.throw("Only the organiser or a group admin can " + action + ".", frappe.PermissionError)
+    return user, doc
+
+
+def _require_meeting_creation(group, action):
+    user, group_doc = _require_group_membership(group, action)
+    if _get_meeting_policy(group_doc) == "group_admins" and not _meeting_actor_is_admin(user, group_doc.name):
+        frappe.throw("Only group admins can " + action + " in this group.", frappe.PermissionError)
+    return user, group_doc
+
+
+def _normalize_meeting_type(value):
+    choice = str(value or "Video").strip().lower()
+    if choice == "video":
+        return "Video"
+    if choice == "audio":
+        return "Audio"
+    frappe.throw("Meeting type must be Video or Audio.", frappe.ValidationError)
+
+
+def _normalize_meeting_provider(value):
+    choice = str(value or "Jitsi").strip().lower().replace("-", " ").replace("_", " ")
+    if choice == "jitsi":
+        return "Jitsi"
+    if choice in ("external link", "external"):
+        return "External link"
+    frappe.throw("Meeting provider must be Jitsi or External link.", frappe.ValidationError)
+
+
+def _validate_external_url(value):
+    url = str(value or "").strip()
+    if not url:
+        frappe.throw("Please provide an external meeting link.", frappe.ValidationError)
+    if len(url) > 500:
+        frappe.throw("External meeting link is too long (max 500 characters).", frappe.ValidationError)
+    parsed = urlparse(url)
+    host = str(parsed.hostname or "").lower().rstrip(".")
+    if parsed.scheme != "https" or not host or parsed.username or parsed.password:
+        frappe.throw(
+            "External meeting links must be https URLs on meet.google.com, zoom.us (including subdomains), teams.microsoft.com or teams.live.com.",
+            frappe.ValidationError,
+        )
+    if host not in EXTERNAL_MEETING_HOSTS and not (host == "zoom.us" or host.endswith(".zoom.us")):
+        frappe.throw(
+            "External meeting links must be https URLs on meet.google.com, zoom.us (including subdomains), teams.microsoft.com or teams.live.com.",
+            frappe.ValidationError,
+        )
+    return url
+
+
+def _validate_meeting_title(value):
+    title = str(value or "").strip()
+    if not title:
+        frappe.throw("Meeting title is required.", frappe.ValidationError)
+    if len(title) > 100:
+        frappe.throw("Meeting title is too long (max 100 characters).", frappe.ValidationError)
+    return title
+
+
+def _validate_meeting_description(value):
+    description = str(value or "").strip()
+    if len(description) > 500:
+        frappe.throw("Description is too long (max 500 characters).", frappe.ValidationError)
+    return description
+
+
+def _parse_meeting_schedule(scheduled_start, duration_minutes):
+    raw = str(scheduled_start or "").strip()
+    if not raw:
+        frappe.throw("Scheduled start is required.", frappe.ValidationError)
+    start = get_datetime(raw)
+    if not start:
+        frappe.throw("Invalid scheduled start.", frappe.ValidationError)
+    now = now_datetime()
+    if start < now:
+        frappe.throw("Scheduled start cannot be in the past.", frappe.ValidationError)
+    if start > add_to_date(now, days=90):
+        frappe.throw("Meetings can be scheduled at most 90 days ahead.", frappe.ValidationError)
+    duration = cint(duration_minutes)
+    if duration < 15 or duration > 240:
+        frappe.throw("Duration must be between 15 and 240 minutes.", frappe.ValidationError)
+    return start, duration, add_to_date(start, minutes=duration)
+
+
+def _resolve_meeting_provider(provider, external_url, current=""):
+    resolved = _normalize_meeting_provider(provider if provider is not None else (current or "Jitsi"))
+    if resolved == "Jitsi":
+        if external_url:
+            frappe.throw("Set the provider to External link before providing an external URL.", frappe.ValidationError)
+        return resolved, ""
+    return resolved, _validate_external_url(external_url)
+
+
+def _new_meeting_room_id():
+    while True:
+        room_id = secrets.token_urlsafe(18)
+        if not frappe.db.exists(MEETING_DOCTYPE, {"room_id": room_id}):
+            return room_id
+
+
+def _jitsi_domain():
+    domain = str(frappe.conf.get("messages_jitsi_domain") or JITSI_DOMAIN_DEFAULT).strip()
+    if "://" in domain:
+        domain = urlparse(domain).netloc or domain
+    return domain.rstrip("/")
+
+
+def _base64url(value):
+    return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
+
+
+def _jitsi_token(doc, user):
+    app_id = str(frappe.conf.get("messages_jitsi_app_id") or "").strip()
+    secret = str(frappe.conf.get("messages_jitsi_secret") or "")
+    room_id = str(doc.get("room_id") or "")
+    if not app_id or not secret or not room_id:
+        return ""
+    if str(doc.get("provider") or "Jitsi") != "Jitsi":
+        return ""
+    if str(doc.get("status") or "") in ("Ended", "Cancelled"):
+        return ""
+    moderator = bool(
+        doc.get("organiser") == user
+        or _meeting_actor_is_admin(user, doc.get("group"))
+    )
+    header = {"alg": "HS256", "typ": "JWT"}
+    payload = {
+        "aud": app_id,
+        "iss": app_id,
+        "sub": _jitsi_domain(),
+        "room": room_id,
+        "exp": int(time.time()) + JITSI_TOKEN_LIFETIME_SECONDS,
+        "moderator": moderator,
+    }
+    signing_input = _base64url(json.dumps(header, separators=(",", ":")).encode("utf-8")) + "." + _base64url(
+        json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    )
+    signature = hmac.new(secret.encode("utf-8"), signing_input.encode("ascii"), hashlib.sha256).digest()
+    return signing_input + "." + _base64url(signature)
+
+
+def _meeting_window(doc, now=None):
+    status = str(doc.get("status") or "Scheduled")
+    if status == "Live":
+        return True
+    if status != "Scheduled" or not doc.get("scheduled_start"):
+        return False
+    start = get_datetime(doc.get("scheduled_start"))
+    if not start:
+        return False
+    end = get_datetime(doc.get("scheduled_end")) if doc.get("scheduled_end") else None
+    if not end:
+        end = add_to_date(start, minutes=cint(doc.get("duration_minutes")) or 60)
+    current = now or now_datetime()
+    return bool(
+        current >= add_to_date(start, minutes=-MEETING_JOIN_LEAD_MINUTES)
+        and current <= end
+    )
+
+
+def _serialize_meeting(doc, user=None):
+    as_dict = getattr(doc, "as_dict", None)
+    if callable(as_dict):
+        data = as_dict()
+    elif isinstance(doc, dict):
+        data = dict(doc)
+    else:
+        data = dict(getattr(doc, "__dict__", {}) or {})
+    group = str(data.get("group") or "")
+    status = str(data.get("status") or "Scheduled")
+    window_open = _meeting_window(data)
+    member = bool(user and user != "Guest" and is_group_member(user, group))
+    manager = bool(member and (data.get("organiser") == user or _meeting_actor_is_admin(user, group)))
+    room_id = str(data.get("room_id") or "")
+    domain = _jitsi_domain()
+    provider = str(data.get("provider") or "Jitsi")
+    meeting_url = str(data.get("external_url") or "") if provider == "External link" else "https://" + domain + "/" + room_id
+    return {
+        "name": data.get("name") or "",
+        "group": group,
+        "group_name": _group_label(group),
+        "title": data.get("title") or "",
+        "meeting_type": data.get("meeting_type") or "Video",
+        "provider": provider,
+        "room_id": room_id,
+        "external_url": data.get("external_url") or "",
+        "description": data.get("description") or "",
+        "status": status,
+        "status_note": data.get("status_note") or "",
+        "scheduled_start": str(data.get("scheduled_start") or ""),
+        "scheduled_end": str(data.get("scheduled_end") or ""),
+        "started_at": str(data.get("started_at") or ""),
+        "ended_at": str(data.get("ended_at") or ""),
+        "ended_by": data.get("ended_by") or "",
+        "ended_by_name": _user_display_name(data.get("ended_by")),
+        "cancelled_by": data.get("cancelled_by") or "",
+        "cancelled_by_name": _user_display_name(data.get("cancelled_by")),
+        "organiser": data.get("organiser") or "",
+        "organiser_name": _user_display_name(data.get("organiser")),
+        "duration_minutes": cint(data.get("duration_minutes")),
+        "duration_label": _meeting_duration_label(data.get("started_at"), data.get("ended_at")),
+        "reminder_15_sent": bool(cint(data.get("reminder_15_sent"))),
+        "reminder_start_sent": bool(cint(data.get("reminder_start_sent"))),
+        "missed_notified": bool(cint(data.get("missed_notified"))),
+        "message": data.get("message") or "",
+        "can_join": bool(member and (status == "Live" or (status == "Scheduled" and window_open))),
+        "can_end": bool(manager and status == "Live"),
+        "can_cancel": bool(manager and status in ("Scheduled", "Live")),
+        "can_edit": bool(manager and status == "Scheduled"),
+        "join_url": _meeting_join_url(data.get("name")),
+        "meeting_url": meeting_url,
+    }
+
+
+def _publish_meeting_update(doc, actor=None, extra=None, origin=None):
+    payload = _serialize_meeting(doc, actor or "")
+    if extra:
+        payload.update(extra)
+    payload["actor"] = str(actor or "")
+    payload["origin"] = str(origin or "")
+    members = _get_group_member_users(doc.get("group"))
+    i = 0
+    while i < len(members):
+        frappe.publish_realtime(
+            event="meeting_updated",
+            message=payload,
+            user=members[i],
+            after_commit=True,
+        )
+        i += 1
+
+
+def _meeting_notification(doc, action, include_sender=False):
+    title = str(doc.get("title") or "Meeting")
+    moment = str(doc.get("scheduled_start") or doc.get("started_at") or "")
+    text = action + ": " + title
+    if moment:
+        text = text + ", " + moment
+    return {
+        "subject": text,
+        "description": text,
+        "preview": text,
+        "document_type": MEETING_DOCTYPE,
+        "document_name": str(doc.get("name") or ""),
+        "include_sender": bool(include_sender),
+    }
+
+
+def _notify_meeting_change(doc, actor, text, notification=None):
+    detail = notification or _meeting_notification(doc, text)
+    _notify_group_members(actor, _user_display_name(actor), doc.get("group"), {
+        "message_type": "meeting",
+        "message_text": text,
+    }, detail)
+
+
+def _post_meeting_message(doc, actor, text, notification=None):
+    message = frappe.get_doc({
+        "doctype": "Group Message",
+        "group": doc.get("group"),
+        "sender": actor,
+        "message_text": text,
+        "message_type": "meeting",
+        "meeting": doc.get("name"),
+        "sent_at": now_datetime(),
+    }).insert(ignore_permissions=True)
+    doc.db_set("message", message.name, update_modified=False)
+    _mark_sender_message_read(actor, doc.get("group"), message.creation)
+    _publish_new_message(_serialize_message(message, actor), doc.get("group"), actor, notification)
+    return message.name
+
+
+@frappe.whitelist(methods=["POST"])
+def set_group_meeting_policy(group=None, policy=None, origin=None):
+    user, group_doc = _require_group_membership(group, "change the meeting policy")
+    if _get_role_label(user) == "Student":
+        frappe.throw("Students cannot change the meeting policy.", frappe.PermissionError)
+    if not _meeting_actor_is_admin(user, group_doc.name):
+        frappe.throw("Only group admins can change the meeting policy.", frappe.PermissionError)
+    value = str(policy or "").strip()
+    if value not in MEETING_POLICIES:
+        frappe.throw("Meeting policy must be group_admins or all_members.", frappe.ValidationError)
+    old_value = _get_meeting_policy(group_doc)
+    if old_value != value:
+        frappe.db.set_value("Message Group", group_doc.name, "meeting_policy", value, update_modified=False)
+        _clear_message_cache()
+    group_doc["meeting_policy"] = value
+    frappe.db.commit()
+    rights = _get_group_rights(user, group_doc)
+    payload = {
+        "group": group_doc.name,
+        "group_name": group_doc.get("group_name") or "",
+        "policy": value,
+        "rights": rights,
+        "actor": user,
+        "origin": str(origin or ""),
+    }
+    members = _get_group_member_users(group_doc.name)
+    i = 0
+    while i < len(members):
+        frappe.publish_realtime(event="meeting_updated", message=payload, user=members[i], after_commit=True)
+        i += 1
+    return {"group": group_doc.name, "policy": value, "rights": rights}
+
+
+@frappe.whitelist(methods=["POST"])
+def start_meeting(group=None, title=None, meeting_type="Video", provider="Jitsi", external_url=None, origin=None):
+    user, group_doc = _require_meeting_creation(group, "start a meeting")
+    live = frappe.get_all(
+        MEETING_DOCTYPE,
+        filters={"group": group_doc.name, "status": "Live"},
+        fields=["name"],
+        order_by="creation desc",
+        limit_page_length=1,
+    )
+    if live:
+        return get_meeting_join_info(live[0].name)
+    kind = _normalize_meeting_type(meeting_type)
+    resolved_provider, resolved_url = _resolve_meeting_provider(provider, external_url)
+    meeting_title = _validate_meeting_title(title) if title is not None else kind + " meeting"
+    now = now_datetime()
+    doc = frappe.get_doc({
+        "doctype": MEETING_DOCTYPE,
+        "group": group_doc.name,
+        "title": meeting_title,
+        "meeting_type": kind,
+        "provider": resolved_provider,
+        "room_id": _new_meeting_room_id(),
+        "external_url": resolved_url,
+        "status": "Live",
+        "started_at": now,
+        "organiser": user,
+        "duration_minutes": 60,
+    }).insert(ignore_permissions=True)
+    _post_meeting_message(doc, user, kind + " meeting", _meeting_notification(doc, "Meeting started"))
+    frappe.db.commit()
+    _publish_meeting_update(doc, user, origin=origin)
+    return get_meeting_join_info(doc.name)
+
+
+@frappe.whitelist(methods=["POST"])
+def schedule_meeting(
+    group=None,
+    title=None,
+    meeting_type="Video",
+    provider="Jitsi",
+    scheduled_start=None,
+    duration_minutes=60,
+    description=None,
+    external_url=None,
+    origin=None,
+):
+    user, group_doc = _require_meeting_creation(group, "schedule a meeting")
+    kind = _normalize_meeting_type(meeting_type)
+    resolved_provider, resolved_url = _resolve_meeting_provider(provider, external_url)
+    meeting_title = _validate_meeting_title(title)
+    detail = _validate_meeting_description(description)
+    start, duration, end = _parse_meeting_schedule(scheduled_start, duration_minutes)
+    doc = frappe.get_doc({
+        "doctype": MEETING_DOCTYPE,
+        "group": group_doc.name,
+        "title": meeting_title,
+        "meeting_type": kind,
+        "provider": resolved_provider,
+        "room_id": _new_meeting_room_id(),
+        "external_url": resolved_url,
+        "description": detail,
+        "status": "Scheduled",
+        "scheduled_start": start,
+        "duration_minutes": duration,
+        "scheduled_end": end,
+        "organiser": user,
+    }).insert(ignore_permissions=True)
+    _post_meeting_message(doc, user, "Meeting scheduled", _meeting_notification(doc, "Meeting scheduled"))
+    frappe.db.commit()
+    _publish_meeting_update(doc, user, origin=origin)
+    return _serialize_meeting(doc, user)
+
+
+@frappe.whitelist(methods=["POST"])
+def update_meeting(
+    meeting=None,
+    title=None,
+    meeting_type=None,
+    provider=None,
+    external_url=None,
+    scheduled_start=None,
+    duration_minutes=None,
+    description=None,
+    origin=None,
+):
+    user, doc = _require_meeting_organiser(meeting, "update meetings")
+    if doc.get("status") != "Scheduled":
+        frappe.throw("Only scheduled meetings can be updated.", frappe.ValidationError)
+    changes = {}
+    if title is not None:
+        changes["title"] = _validate_meeting_title(title)
+    if description is not None:
+        changes["description"] = _validate_meeting_description(description)
+    if meeting_type is not None:
+        changes["meeting_type"] = _normalize_meeting_type(meeting_type)
+    if provider is not None:
+        changes["provider"] = _normalize_meeting_provider(provider)
+    if external_url is not None:
+        target_provider = str(changes.get("provider") or doc.get("provider") or "Jitsi")
+        if target_provider == "Jitsi":
+            frappe.throw("Set the provider to External link before providing an external URL.", frappe.ValidationError)
+        changes["external_url"] = _validate_external_url(external_url)
+    elif changes.get("provider") == "Jitsi":
+        changes["external_url"] = ""
+    if scheduled_start is not None or duration_minutes is not None:
+        raw_start = scheduled_start if scheduled_start is not None else doc.get("scheduled_start")
+        duration = duration_minutes if duration_minutes is not None else doc.get("duration_minutes")
+        start, minutes, end = _parse_meeting_schedule(raw_start, duration)
+        changes["scheduled_start"] = start
+        changes["duration_minutes"] = minutes
+        changes["scheduled_end"] = end
+        changes["reminder_15_sent"] = 0
+        changes["reminder_start_sent"] = 0
+        changes["missed_notified"] = 0
+    if not changes:
+        return _serialize_meeting(doc, user)
+    doc.update(changes)
+    doc.save(ignore_permissions=True)
+    frappe.db.commit()
+    _publish_meeting_update(doc, user, origin=origin)
+    action = "Meeting rescheduled" if changes.get("scheduled_start") else "Meeting updated"
+    _notify_meeting_change(doc, user, action, _meeting_notification(doc, action))
+    return _serialize_meeting(doc, user)
+
+
+@frappe.whitelist(methods=["POST"])
+def cancel_meeting(meeting=None, origin=None):
+    user, doc = _require_meeting_organiser(meeting, "cancel meetings")
+    status = str(doc.get("status") or "")
+    if status == "Cancelled":
+        return _serialize_meeting(doc, user)
+    if status not in ("Scheduled", "Live"):
+        frappe.throw("Only scheduled or live meetings can be cancelled.", frappe.ValidationError)
+    ended_at = now_datetime()
+    changes = {"status": "Cancelled", "cancelled_by": user, "ended_at": ended_at}
+    frappe.db.set_value(MEETING_DOCTYPE, doc.name, changes, update_modified=False)
+    doc.update(changes)
+    frappe.db.commit()
+    _publish_meeting_update(doc, user, origin=origin)
+    _notify_meeting_change(doc, user, "Meeting cancelled", _meeting_notification(doc, "Meeting cancelled"))
+    return _serialize_meeting(doc, user)
+
+
+@frappe.whitelist(methods=["POST"])
+def end_meeting(meeting=None, origin=None):
+    user, doc = _require_meeting_organiser(meeting, "end meetings")
+    status = str(doc.get("status") or "")
+    if status in ("Ended", "Cancelled"):
+        return _serialize_meeting(doc, user)
+    if status != "Live":
+        frappe.throw("Only live meetings can be ended.", frappe.ValidationError)
+    ended_at = now_datetime()
+    changes = {"status": "Ended", "ended_by": user, "ended_at": ended_at}
+    frappe.db.set_value(MEETING_DOCTYPE, doc.name, changes, update_modified=False)
+    doc.update(changes)
+    frappe.db.commit()
+    _publish_meeting_update(doc, user, origin=origin)
+    _notify_meeting_change(doc, user, "Meeting ended", _meeting_notification(doc, "Meeting ended"))
+    return _serialize_meeting(doc, user)
+
+
+@frappe.whitelist()
+def list_meetings(group=None):
+    _require_group_membership(group, "view meetings")
+    rows = frappe.get_all(
+        MEETING_DOCTYPE,
+        filters={"group": group},
+        fields=["name"],
+        order_by="creation desc",
+        limit_page_length=100,
+    )
+    meetings = []
+    i = 0
+    while i < len(rows):
+        meetings.append(_serialize_meeting(frappe.get_doc(MEETING_DOCTYPE, rows[i].name), frappe.session.user))
+        i += 1
+    return {"meetings": meetings}
+
+
+@frappe.whitelist()
+def get_meeting_join_info(meeting=None):
+    user = _require_logged_in_user()
+    if not meeting or not frappe.db.exists(MEETING_DOCTYPE, meeting):
+        return {"state": "not_found", "title": "Meeting", "group": "", "join_url": ""}
+    doc = _meeting_doc(meeting)
+    group = doc.get("group")
+    if not is_group_member(user, group):
+        return {
+            "state": "not_member",
+            "title": doc.get("title") or "Meeting",
+            "group": group,
+            "group_name": _group_label(group),
+            "join_url": "",
+        }
+    data = _serialize_meeting(doc, user)
+    status = str(doc.get("status") or "Scheduled")
+    window_open = _meeting_window(doc)
+    if status in ("Ended", "Cancelled"):
+        window_open = False
+        data["can_join"] = False
+    if status == "Ended":
+        state = "ended"
+    elif status == "Cancelled":
+        state = "cancelled"
+    elif status == "Scheduled":
+        state = "early"
+    elif status == "Live" and data.get("can_join"):
+        state = "live"
+    else:
+        state = "not_member"
+    domain = _jitsi_domain()
+    data.update({
+        "state": state,
+        "status": status,
+        "group_name": _group_label(group),
+        "display_name": _user_display_name(user),
+        "now": now_datetime().isoformat(),
+        "window_open": window_open,
+        "duration_label": _meeting_duration_label(doc.get("started_at"), doc.get("ended_at")),
+        "ended_by_name": _user_display_name(doc.get("ended_by")),
+        "cancelled_by_name": _user_display_name(doc.get("cancelled_by")),
+        "meeting_url": data.get("meeting_url") or "",
+        "jitsi_domain": domain,
+        "jitsi_room": doc.get("room_id") or "",
+        "jitsi_subject": doc.get("title") or "Meeting",
+        "jitsi_token": _jitsi_token(doc, user),
+    })
+    return data
+
+
+def process_meeting_schedule():
+    now = now_datetime()
+    actor = "Administrator"
+    rows = frappe.get_all(
+        MEETING_DOCTYPE,
+        filters={"status": ["in", ["Scheduled", "Live"]]},
+        fields=["name"],
+        order_by="name asc",
+        limit_page_length=0,
+    )
+    i = 0
+    while i < len(rows):
+        doc = frappe.get_doc(MEETING_DOCTYPE, rows[i].name)
+        if doc.get("status") == "Scheduled" and doc.get("scheduled_start"):
+            start = get_datetime(doc.get("scheduled_start"))
+            if start:
+                if not cint(doc.get("reminder_15_sent")) and now >= add_to_date(start, minutes=-MEETING_REMINDER_MINUTES):
+                    doc.db_set("reminder_15_sent", 1, update_modified=False)
+                    _publish_meeting_update(doc, None, {"reminder": "15_minutes"})
+                    _notify_meeting_change(doc, None, "Meeting reminder", _meeting_notification(doc, "Meeting starts in 15 minutes", True))
+                if not cint(doc.get("reminder_start_sent")) and now >= start:
+                    doc.db_set("reminder_start_sent", 1, update_modified=False)
+                    _publish_meeting_update(doc, None, {"reminder": "start"})
+                    _notify_meeting_change(doc, None, "Meeting starting", _meeting_notification(doc, "Meeting starting", True))
+                if not doc.get("started_at") and now >= add_to_date(start, hours=MEETING_MISSED_HOURS):
+                    doc.db_set("status", "Ended", update_modified=False)
+                    doc.db_set("status_note", "Missed", update_modified=False)
+                    doc.db_set("ended_at", now, update_modified=False)
+                    doc.db_set("missed_notified", 1, update_modified=False)
+                    _publish_meeting_update(doc, actor)
+                    _notify_meeting_change(doc, None, "Meeting missed", _meeting_notification(doc, "Meeting missed", True))
+        elif doc.get("status") == "Live" and doc.get("started_at"):
+            started_at = get_datetime(doc.get("started_at"))
+            if started_at and now >= add_to_date(started_at, hours=MEETING_AUTO_END_HOURS):
+                doc.db_set("status", "Ended", update_modified=False)
+                doc.db_set("status_note", "Auto-ended", update_modified=False)
+                doc.db_set("ended_at", now, update_modified=False)
+                doc.db_set("ended_by", actor, update_modified=False)
+                _publish_meeting_update(doc, actor)
+                _notify_meeting_change(doc, None, "Meeting ended", _meeting_notification(doc, "Meeting ended", True))
+
+        i += 1
+    frappe.db.commit()

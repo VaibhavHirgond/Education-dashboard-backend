@@ -17,7 +17,8 @@
    "contact_user",
    "poll",
    "poll_question",
-   "is_voice_note"
+   "is_voice_note",
+   "meeting"
   ],
  "fields": [
   {
@@ -52,7 +53,7 @@
     "fieldtype": "Select",
     "in_list_view": 1,
     "label": "Message Type",
-    "options": "\ntext\nimage\nvideo\naudio\nfile\ncontact\npoll\nsticker"
+    "options": "\ntext\nimage\nvideo\naudio\nfile\ncontact\npoll\nsticker\nsystem\nmeeting"
    },
    {
     "fieldname": "attachment_file",
@@ -98,6 +99,13 @@
     "fieldname": "is_voice_note",
     "fieldtype": "Check",
     "label": "Is Voice Note"
+   },
+   {
+    "fieldname": "meeting",
+    "fieldtype": "Link",
+    "label": "Meeting",
+    "options": "Message Group Meeting",
+    "read_only": 1
    }
   ],
  "links": [],

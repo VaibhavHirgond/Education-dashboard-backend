@@ -1,0 +1,1043 @@
+<div class="gm-root">
+ <style>
+  html, body { height: 100%; margin: 0; background: #f4f6fb; color: #1f2545; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; }
+  .page-breadcrumbs, .page-header-wrapper, .page-footer, .navbar, footer, .footer { display: none !important; }
+  .page-content-wrapper, .page-content, main.container, .page-content-wrapper main.container { padding: 0 !important; margin: 0 !important; width: 100% !important; max-width: none !important; }
+  .gm-root { position: fixed; inset: 0; display: flex; flex-direction: column; overflow: hidden; background: #f4f6fb; }
+  .gm-header { flex: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: 12px 20px; color: #fff; background: linear-gradient(105deg, #453D89 0%, #C8499A 100%); box-shadow: 0 6px 24px rgba(91, 110, 245, 0.24); }
+  .gm-title-wrap { min-width: 0; flex: 1 1 auto; }
+  .gm-group { font-size: 12px; opacity: 0.85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gm-title { font-size: 16px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+  .gm-chip { display: inline-block; margin-left: 8px; padding: 2px 9px; border-radius: 999px; background: rgba(255, 255, 255, 0.2); font-size: 11px; font-weight: 700; vertical-align: 1px; }
+  .gm-actions { flex: 0 0 auto; display: flex; gap: 8px; }
+  .gm-button { border: 1px solid rgba(255, 255, 255, 0.45); border-radius: 10px; padding: 8px 14px; background: rgba(255, 255, 255, 0.14); color: #fff; font-weight: 700; font-size: 13px; cursor: pointer; }
+  .gm-button:hover { background: rgba(255, 255, 255, 0.28); }
+  .gm-button-danger { background: #fff; border-color: #fff; color: #6b5bd6; }
+  .gm-main { flex: 1 1 auto; min-height: 0; display: flex; padding: 16px; }
+  .gm-state { display: flex; width: 100%; align-items: center; justify-content: center; }
+  .gm-panel { width: 100%; max-width: 460px; padding: 32px 28px; border-radius: 20px; background: #fff; box-shadow: 0 18px 48px rgba(55, 65, 120, 0.12); text-align: center; }
+  .gm-panel h2 { margin: 0 0 10px; font-size: 21px; color: #2b2f5c; }
+  .gm-panel p { margin: 8px 0; color: #5b6285; line-height: 1.6; }
+  .gm-panel a { display: inline-block; margin-top: 18px; color: #7c6ee6; font-weight: 700; text-decoration: none; }
+  .gm-panel button { margin: 16px 4px 0; padding: 9px 16px; border: 0; border-radius: 10px; background: linear-gradient(105deg, #453D89, #C8499A); color: #fff; font-weight: 700; cursor: pointer; }
+  .gm-spinner { width: 34px; height: 34px; margin: 0 auto 16px; border: 3px solid #e5e8fa; border-top-color: #7c6ee6; border-radius: 50%; animation: gm-spin 0.9s linear infinite; }
+  @keyframes gm-spin { to { transform: rotate(360deg); } }
+  .gm-countdown { margin-top: 18px; font-size: 26px; font-weight: 800; color: #7c6ee6; }
+  .gm-stage { display: none; width: 100%; min-height: 0; border-radius: 18px; overflow: hidden; background: #fff; box-shadow: 0 18px 48px rgba(55, 65, 120, 0.12); }
+  .gm-jitsi { width: 100%; height: 100%; }
+  .gm-stage iframe { border: 0; width: 100%; height: 100%; display: block; }
+   .gm-link { display: inline-block; margin-top: 16px; padding: 12px 20px; border-radius: 12px; background: linear-gradient(105deg, #453D89, #C8499A); color: #fff; font-weight: 700; text-decoration: none; box-shadow: 0 10px 24px rgba(91, 110, 245, 0.25); }
+   .gm-error { display: none; position: absolute; z-index: 5; top: 72px; left: 16px; right: 16px; max-width: 520px; margin: 0 auto; padding: 12px 16px; border-radius: 12px; background: #fff4f6; box-shadow: 0 12px 30px rgba(55, 65, 120, 0.14); color: #9b2c4a; font-size: 13px; font-weight: 700; text-align: center; }
+   @media (max-width: 480px) {
+   .gm-header { padding: 10px 12px; gap: 8px; }
+   .gm-title { font-size: 14px; }
+   .gm-chip { display: none; }
+   .gm-button { padding: 7px 10px; font-size: 12px; }
+   .gm-main { padding: 8px; }
+   .gm-panel { padding: 24px 18px; }
+   .gm-countdown { font-size: 22px; }
+   .gm-error { top: 64px; left: 8px; right: 8px; font-size: 12px; }
+  }
+ </style>
+  <div class="gm-error" id="gm-error" role="alert"></div>
+  <header class="gm-header" id="gm-header">
+
+  <div class="gm-title-wrap">
+   <div class="gm-group" id="gm-group">Meeting</div>
+   <div class="gm-title"><span id="gm-title">Meeting</span><span class="gm-chip" id="gm-type"></span></div>
+  </div>
+  <div class="gm-actions" id="gm-actions"></div>
+ </header>
+ <main class="gm-main">
+  <section class="gm-state" id="gm-state"><div class="gm-panel"><div class="gm-spinner"></div><p>Loading meeting...</p></div></section>
+  <section class="gm-stage" id="gm-stage"></section>
+ </main>
+</div>
+<script>
+(function () {
+ var apiRoot = '/api/method/backend_custom_app.api.messages.';
+ var stateNode = document.getElementById('gm-state');
+ var stageNode = document.getElementById('gm-stage');
+ var groupNode = document.getElementById('gm-group');
+ var titleNode = document.getElementById('gm-title');
+ var typeNode = document.getElementById('gm-type');
+  var actionsNode = document.getElementById('gm-actions');
+  var errorNode = document.getElementById('gm-error');
+  var params = new URLSearchParams(window.location.search);
+ var meetingId = params.get('meeting') || '';
+ var portalMode = params.get('portal') === '1' || document.referrer.indexOf('student-portal') >= 0 || window.location.pathname.indexOf('student-portal') >= 0;
+  var countdownTimer = null;
+  var statusTimer = null;
+  var stageGuardTimer = null;
+  var jitsiApi = null;
+  var jitsiNode = null;
+  var jitsiStarting = false;
+  var scriptLoaded = false;
+  var scriptLoading = false;
+   var currentInfo = null;
+   var actionTaken = false;
+   var pendingAction = '';
+   var finalState = false;
+   var realtimeWorking = false;
+   var jitsiEndRequested = false;
+   var pageOriginId = String(Date.now()) + '-' + String(Math.random()).replace('.', '');
+   var activeStreams = [];
+  var pageState = 'loading';
+  var userLeft = false;
+  var reconnecting = false;
+  var reconnectAttempted = false;
+
+ var originalGetUserMedia = null;
+ if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  originalGetUserMedia = navigator.mediaDevices.getUserMedia;
+  navigator.mediaDevices.getUserMedia = function (constraints) {
+   return originalGetUserMedia.call(navigator.mediaDevices, constraints).then(function (stream) {
+    activeStreams.push(stream);
+    return stream;
+   });
+  };
+ }
+ function esc(value) {
+  return String(value == null ? '' : value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+ }
+   var csrfToken = '';
+   var csrfTokenPromise = null;
+   function fetchCsrfToken() {
+    if (csrfToken) {
+     return Promise.resolve(csrfToken);
+    }
+    if (csrfTokenPromise) {
+     return csrfTokenPromise;
+    }
+    csrfTokenPromise = fetch('/api/method/backend_custom_app.api.auth.get_csrf_token', {
+     credentials: 'same-origin',
+     headers: { 'Accept': 'application/json' }
+    }).then(function (response) {
+     if (response.status >= 400) {
+      return null;
+     }
+     return response.json();
+    }).then(function (payload) {
+     csrfToken = (payload && (payload.message || payload.csrf_token)) || '';
+     csrfTokenPromise = null;
+     return csrfToken;
+    }, function () {
+     csrfTokenPromise = null;
+     return '';
+    });
+    return csrfTokenPromise;
+   }
+
+  function setError(text) {
+   errorNode.textContent = text || 'Something went wrong. Please try again.';
+   errorNode.style.display = 'block';
+  }
+  function clearError() {
+   errorNode.textContent = '';
+   errorNode.style.display = 'none';
+  }
+  function updateHeader(info) {
+   groupNode.textContent = (info && info.group_name) || 'Meeting';
+   titleNode.textContent = (info && info.title) || 'Meeting';
+   typeNode.textContent = (info && info.meeting_type) || '';
+   document.title = ((info && info.title) || 'Meeting') + ' · Meeting';
+  }
+  function clearCountdown() {
+
+  if (countdownTimer) {
+   clearInterval(countdownTimer);
+   countdownTimer = null;
+  }
+ }
+  function stopStatusCheck() {
+   if (statusTimer) {
+    clearInterval(statusTimer);
+    statusTimer = null;
+   }
+  }
+  function stopStageGuard() {
+   if (stageGuardTimer) {
+    clearInterval(stageGuardTimer);
+    stageGuardTimer = null;
+   }
+  }
+  function stopTracks() {
+
+  var i;
+  var j;
+  for (i = 0; i < activeStreams.length; i++) {
+   var tracks = activeStreams[i].getTracks ? activeStreams[i].getTracks() : [];
+   for (j = 0; j < tracks.length; j++) {
+    if (tracks[j].stop) {
+     tracks[j].stop();
+    }
+   }
+  }
+  activeStreams = [];
+ }
+  function disposeJitsi() {
+   var api = jitsiApi;
+   jitsiApi = null;
+   jitsiNode = null;
+   reconnecting = false;
+   if (api && api.dispose) {
+    api.dispose();
+   }
+   stopTracks();
+   stageNode.innerHTML = '';
+   stageNode.style.display = 'none';
+  }
+  function showState(html, keepJitsi) {
+   clearCountdown();
+   if (!keepJitsi) {
+    disposeJitsi();
+   }
+   stateNode.innerHTML = html;
+   stateNode.style.display = html ? 'flex' : 'none';
+  }
+  function showStage() {
+   clearCountdown();
+   stateNode.innerHTML = '';
+   stateNode.style.display = 'none';
+   stageNode.style.display = 'block';
+  }
+
+ function backUrl() {
+  var group = currentInfo && currentInfo.group ? encodeURIComponent(currentInfo.group) : '';
+  var suffix = group ? '?group=' + group : '';
+  if (portalMode) {
+   return '/student-portal#/messages' + suffix;
+  }
+  return '/desk/messages' + suffix;
+ }
+ function setActions(buttons) {
+  var html = '';
+  var i;
+  for (i = 0; i < buttons.length; i++) {
+   html = html + '<button class="gm-button ' + buttons[i].className + '" id="' + buttons[i].id + '" type="button">' + esc(buttons[i].label) + '</button>';
+  }
+  actionsNode.innerHTML = html;
+ }
+  function bindAction(id, handler) {
+   var node = document.getElementById(id);
+   if (node) {
+    node.onclick = handler;
+   }
+  }
+  function setLiveHeader(info) {
+   var buttons = [
+    { id: 'gm-leave', label: 'Leave', className: '' }
+   ];
+   if (info && info.can_end) {
+    buttons.push({ id: 'gm-end', label: 'End for everyone', className: 'gm-button-danger' });
+   }
+   pageState = 'live';
+   setActions(buttons);
+   bindGenericButtons(buttons);
+   bindAction('gm-leave', function () {
+    leaveMeeting();
+   });
+   bindAction('gm-end', function () {
+    endMeeting();
+   });
+  }
+  function setLeftHeader() {
+   var buttons = [
+    { id: 'gm-rejoin', label: 'Rejoin', className: '' },
+    backButton()
+   ];
+   pageState = 'left';
+   setActions(buttons);
+   bindGenericButtons(buttons);
+   bindAction('gm-rejoin', function () {
+    if (actionTaken || pendingAction || finalState) {
+     return;
+    }
+    userLeft = false;
+    reconnectAttempted = false;
+    clearError();
+    loadInfo();
+   });
+  }
+  function showReconnecting(reason) {
+   clearCountdown();
+   stateNode.innerHTML = '<div class="gm-panel"><div class="gm-spinner"></div><h2>Reconnecting...</h2><p>Restoring the meeting call.</p></div>';
+   stateNode.style.display = 'flex';
+   stageNode.style.display = 'none';
+   if (window.console && window.console.info) {
+    window.console.info('[GM] Reconnecting Jitsi: ' + reason);
+   }
+  }
+  function showReconnectFailed() {
+   var buttons = [
+    { id: 'gm-retry', label: 'Retry', className: '' },
+    backButton()
+   ];
+   pageState = 'error';
+   setActions(buttons);
+   bindGenericButtons(buttons);
+   bindAction('gm-retry', function () {
+    reconnectAttempted = false;
+    reconnecting = false;
+    loadInfo();
+   });
+   showState('<div class="gm-panel"><h2>Couldn\'t reconnect</h2><p>The meeting call could not be restored. Please try again.</p></div>');
+  }
+  function backButton() {
+
+  return { id: 'gm-back', label: 'Back to messages', className: '', url: backUrl() };
+ }
+ function bindGenericButtons(buttons) {
+  var i;
+  for (i = 0; i < buttons.length; i++) {
+   if (buttons[i].url) {
+    bindAction(buttons[i].id, (function (url) {
+     return function () {
+      window.location.href = url;
+     };
+    }(buttons[i].url)));
+   }
+  }
+ }
+  function showPanel(title, text, buttons, keepJitsi) {
+
+  var all = buttons || [];
+  setActions(all);
+  bindGenericButtons(all);
+  var extra = '';
+  if (all.length === 0 || all[all.length - 1].id !== 'gm-back') {
+   all.push(backButton());
+   setActions(all);
+   bindGenericButtons(all);
+  }
+   showState('<div class="gm-panel"><h2>' + esc(title) + '</h2><p>' + esc(text) + '</p>' + extra + '</div>', keepJitsi);
+ }
+  function showLoading() {
+   pageState = 'loading';
+   setActions([]);
+   showState('<div class="gm-panel"><div class="gm-spinner"></div><p>Loading meeting...</p></div>');
+  }
+  function showUnknown() {
+   pageState = 'error';
+   var buttons = [
+
+   { id: 'gm-retry', label: 'Retry', className: '' },
+   backButton()
+  ];
+  setActions(buttons);
+  bindGenericButtons(buttons);
+  bindAction('gm-retry', function () {
+   loadInfo();
+  });
+  showState('<div class="gm-panel"><h2>Meeting unavailable</h2><p>Something went wrong. Please try again.</p></div>');
+ }
+  function showNotMember() {
+   pageState = 'not_member';
+   showPanel('Not a member', "You're not a member of this group, so you can't join this meeting.", [backButton()]);
+  }
+
+  function showLeft() {
+   setLeftHeader();
+   showState('<div class="gm-panel"><h2>You left the meeting.</h2><p>Rejoin when you are ready.</p></div>');
+  }
+
+  function showEndedByMe(info) {
+   finalState = true;
+   var text = 'Meeting ended. Everyone has been disconnected.';
+   if (info && info.duration_label) {
+    text = text + ' ' + info.duration_label + '.';
+   }
+   document.title = 'Meeting ended · ' + ((info && info.title) || 'Meeting');
+   disposeJitsi();
+   showPanel('Meeting ended', text, [backButton()]);
+  }
+   function showEndedByOther(name, info) {
+    finalState = true;
+    var text = 'This meeting has ended.';
+    if (name) {
+     text = text + ' It was ended by ' + name + '.';
+    }
+    if (info && info.duration_label) {
+     text = text + ' ' + info.duration_label + '.';
+    }
+
+   document.title = 'Meeting ended · ' + ((info && info.title) || 'Meeting');
+   disposeJitsi();
+   showPanel('Meeting ended', text, [backButton()]);
+  }
+  function showEndedInitial(info) {
+   var name = info && info.ended_by_name ? info.ended_by_name : '';
+   if (name && currentInfo && name === currentInfo.display_name) {
+    showEndedByMe(info);
+    return;
+   }
+   showEndedByOther(name, info);
+  }
+  function showCancelledInitial(info) {
+   finalState = true;
+   var name = info && info.cancelled_by_name ? info.cancelled_by_name : '';
+   var text = name ? 'This meeting was cancelled by ' + name + '.' : 'This meeting was cancelled.';
+   document.title = 'Meeting cancelled · ' + ((info && info.title) || 'Meeting');
+   showPanel('Meeting cancelled', text, [backButton()]);
+  }
+  function showCancelledByOther(name, info) {
+   finalState = true;
+   document.title = 'Meeting cancelled · ' + ((info && info.title) || 'Meeting');
+   showPanel('Meeting cancelled', 'This meeting was cancelled by ' + (name || 'the organiser') + '.', [backButton()]);
+  }
+ function linkLabel(url) {
+  var host = String(url || '').split('/')[2] || '';
+  host = host.toLowerCase();
+  if (host.indexOf('meet.google.com') >= 0) {
+   return 'Open in Meet';
+  }
+  if (host.indexOf('zoom') >= 0) {
+   return 'Open in Zoom';
+  }
+  if (host.indexOf('teams') >= 0) {
+   return 'Open in Teams';
+  }
+  return 'Open meeting link';
+ }
+ function showExternal(info) {
+  showState('<div class="gm-panel"><h2>' + esc(info.title || 'Meeting') + '</h2><p>This meeting uses an external link and is not embedded here.</p><a class="gm-link" href="' + esc(info.external_url) + '" target="_blank" rel="noopener noreferrer">' + esc(linkLabel(info.external_url)) + '</a><br><a href="' + esc(backUrl()) + '">Back to messages</a></div>');
+ }
+ function formatMeetingTime(value) {
+  var text = String(value || '').replace(' ', 'T');
+  var date = new Date(text);
+  if (isNaN(date.getTime())) {
+   return String(value || '');
+  }
+  var zone = '';
+  if (window.Intl && Intl.DateTimeFormat) {
+   zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  }
+  return date.toLocaleString() + (zone ? ' (' + zone + ')' : '');
+ }
+ function showEarly(info) {
+  var buttons = [];
+  if (info.window_open && info.can_join) {
+   buttons.push({ id: 'gm-join', label: 'Join', className: '' });
+  }
+  if (info.can_edit) {
+   buttons.push({ id: 'gm-start', label: 'Start now', className: '' });
+  }
+  if (info.can_cancel && !info.can_end) {
+   buttons.push({ id: 'gm-cancel', label: 'Cancel meeting', className: '' });
+  }
+  buttons.push(backButton());
+  setActions(buttons);
+  bindGenericButtons(buttons);
+  bindAction('gm-join', function () {
+   showLive(info);
+  });
+  bindAction('gm-start', function () {
+   startNow();
+  });
+  bindAction('gm-cancel', function () {
+   cancelMeeting();
+  });
+  showState('<div class="gm-panel"><h2>' + esc(info.title || 'Meeting') + '</h2><p>This meeting starts at ' + esc(formatMeetingTime(info.scheduled_start)) + '.</p><div class="gm-countdown" id="gm-countdown"></div></div>');
+  var target = new Date(String(info.scheduled_start || '').replace(' ', 'T')).getTime();
+  function tick() {
+   var node = document.getElementById('gm-countdown');
+   if (!node) {
+    return;
+   }
+   var left = target - 10 * 60 * 1000 - Date.now();
+   if (!isFinite(left)) {
+    node.textContent = '';
+    return;
+   }
+   if (left <= 0) {
+     if (!actionTaken && !pendingAction) {
+      loadInfo(true);
+     }
+    return;
+   }
+   var total = Math.floor(left / 1000);
+   var hours = Math.floor(total / 3600);
+   var minutes = Math.floor((total % 3600) / 60);
+   var seconds = total % 60;
+   var text = '';
+   if (hours > 0) {
+    text = hours + 'h ';
+   }
+   node.textContent = text + minutes + 'm ' + seconds + 's';
+  }
+  countdownTimer = setInterval(tick, 1000);
+  tick();
+ }
+ function apiCall(method, args, done, failed) {
+   var form = new FormData();
+   var key;
+   for (key in args) {
+
+   if (Object.prototype.hasOwnProperty.call(args, key)) {
+    form.append(key, args[key]);
+   }
+  }
+   fetchCsrfToken().then(function (token) {
+    var headers = {};
+    if (token) {
+     headers['X-Frappe-CSRF-Token'] = token;
+    }
+    return fetch(apiRoot + method, {
+     method: 'POST',
+     body: form,
+     credentials: 'same-origin',
+     headers: headers
+    }).then(function (response) {
+     return response.json().then(function (payload) {
+      return { status: response.status, payload: payload };
+     });
+    });
+   }).then(function (result) {
+    if (!result || result.status >= 400 || result.payload.exception) {
+     var detail = result && result.payload && (result.payload.exception || result.payload.message);
+     failed(typeof detail === 'string' ? detail : 'The server could not complete that action.');
+     return;
+    }
+    done(result.payload.message);
+   }, function () {
+    failed('The server could not be reached. Please try again.');
+   });
+
+ }
+   function startNow() {
+    if (actionTaken || pendingAction || finalState) {
+     return;
+    }
+    actionTaken = true;
+    pendingAction = 'start';
+    clearError();
+    clearCountdown();
+    stopStatusCheck();
+    apiCall('start_meeting', { group: currentInfo.group, title: currentInfo.title, meeting_type: currentInfo.meeting_type, origin: pageOriginId }, function (info) {
+     currentInfo = info;
+     actionTaken = false;
+     pendingAction = '';
+     finalState = false;
+     userLeft = false;
+     reconnectAttempted = false;
+     updateHeader(info);
+     showLive(info, 'starting meeting');
+     startStatusCheck();
+    }, function (message) {
+     actionTaken = false;
+     pendingAction = '';
+     setError(message);
+     if (currentInfo) {
+      render(currentInfo);
+     } else {
+      showUnknown();
+     }
+    });
+   }
+   function leaveMeeting() {
+    actionTaken = false;
+    pendingAction = '';
+    clearError();
+    finalState = false;
+    clearCountdown();
+    stopStatusCheck();
+    stopStageGuard();
+    disposeJitsi();
+    userLeft = true;
+    showLeft();
+    startStatusCheck();
+   }
+   function finishEnd(info) {
+    finalState = true;
+    userLeft = false;
+    stopStatusCheck();
+    stopStageGuard();
+    clearError();
+    jitsiEndRequested = true;
+    if (jitsiApi && jitsiApi.executeCommand) {
+     jitsiApi.executeCommand('hangup');
+    }
+    disposeJitsi();
+    pageState = 'ended';
+    showEndedByMe(info);
+   }
+   function endMeeting(skipConfirm) {
+    if (actionTaken || pendingAction || finalState) {
+     return;
+    }
+    if (!skipConfirm && !window.confirm('End the meeting for everyone?')) {
+     return;
+    }
+    actionTaken = true;
+    pendingAction = 'end';
+    jitsiEndRequested = false;
+    clearError();
+    clearCountdown();
+    stopStatusCheck();
+    apiCall('end_meeting', { meeting: meetingId, origin: pageOriginId }, function (info) {
+     actionTaken = false;
+     pendingAction = '';
+     currentInfo = currentInfo || {};
+     currentInfo.status = 'Ended';
+     currentInfo.state = 'ended';
+     currentInfo.ended_at = info && info.ended_at ? info.ended_at : currentInfo.ended_at;
+     currentInfo.ended_by_name = info && info.ended_by_name ? info.ended_by_name : currentInfo.display_name;
+     currentInfo.duration_label = info && info.duration_label ? info.duration_label : '';
+     finishEnd(currentInfo);
+    }, function () {
+     actionTaken = false;
+     pendingAction = '';
+     setError("Couldn't end the meeting. Please try again.");
+     if (currentInfo && currentInfo.state === 'live' && !userLeft) {
+      pageState = 'live';
+      setLiveHeader(currentInfo);
+      startStatusCheck();
+      startStageGuard();
+     } else {
+      render(currentInfo);
+     }
+    });
+   }
+   function cancelMeeting() {
+    if (actionTaken || pendingAction || finalState) {
+     return;
+    }
+    if (!window.confirm('Cancel this meeting? Members will be notified.')) {
+     return;
+    }
+    actionTaken = true;
+    pendingAction = 'cancel';
+    clearError();
+    clearCountdown();
+    stopStatusCheck();
+    stopStageGuard();
+    apiCall('cancel_meeting', { meeting: meetingId, origin: pageOriginId }, function (info) {
+     actionTaken = false;
+     pendingAction = '';
+     currentInfo = currentInfo || {};
+     currentInfo.status = 'Cancelled';
+     currentInfo.state = 'cancelled';
+     currentInfo.cancelled_by_name = info && info.cancelled_by_name ? info.cancelled_by_name : currentInfo.display_name;
+     disposeJitsi();
+     pageState = 'cancelled';
+     showCancelledByOther(currentInfo.cancelled_by_name, currentInfo);
+    }, function (message) {
+     actionTaken = false;
+     pendingAction = '';
+     setError(message);
+     render(currentInfo);
+    });
+   }
+   function showLive(info, reason) {
+    clearError();
+    finalState = false;
+    userLeft = false;
+    pageState = 'live';
+    updateHeader(info);
+    setLiveHeader(info);
+    if (info.provider === 'External link') {
+     showExternal(info);
+     setLiveHeader(info);
+     return;
+    }
+    startJitsi(info, reason || 'joining live meeting');
+    startStageGuard();
+    startStatusCheck();
+   }
+   function ensureJitsiNode(reason) {
+    var node = document.getElementById('gm-jitsi');
+    if (node && node.parentNode === stageNode) {
+     jitsiNode = node;
+     return node;
+    }
+    stageNode.innerHTML = '<div class="gm-jitsi" id="gm-jitsi"></div>';
+    node = document.getElementById('gm-jitsi');
+    jitsiNode = node;
+    return node;
+   }
+   function waitForApi(callback) {
+    if (window.JitsiMeetExternalAPI) {
+     callback();
+     return;
+    }
+    if (!scriptLoading && !scriptLoaded) {
+     jitsiStarting = false;
+     showReconnectFailed();
+     return;
+    }
+    setTimeout(function () {
+     waitForApi(callback);
+    }, 150);
+   }
+   function startJitsi(info, reason) {
+    if (!info || jitsiApi || jitsiStarting || actionTaken || userLeft || finalState) {
+     return;
+    }
+    showStage();
+    var node = ensureJitsiNode(reason);
+    jitsiStarting = true;
+    function attach() {
+     if (!window.JitsiMeetExternalAPI) {
+      waitForApi(attach);
+      return;
+     }
+     if (jitsiApi || actionTaken || userLeft || finalState) {
+      jitsiStarting = false;
+      return;
+     }
+     if (!node || node.parentNode !== stageNode) {
+      node = ensureJitsiNode(reason || 'Jitsi parent was replaced');
+     }
+     var options = {
+      roomName: info.jitsi_room || info.room_id,
+      subject: info.jitsi_subject || info.title || 'Meeting',
+      parentNode: node,
+      width: '100%',
+      height: '100%',
+      userInfo: { displayName: info.display_name || '' },
+      configOverwrite: {
+       prejoinPageEnabled: false,
+       startWithVideoMuted: info.meeting_type === 'Audio',
+       startWithAudioMuted: false,
+       disableDeepLinking: true
+      },
+      interfaceConfigOverwrite: {
+       SHOW_JITSI_WATERMARK: false,
+       DISABLE_JOIN_LEAVE_NOTIFICATIONS: true
+      }
+     };
+     if (info.jitsi_token) {
+      options.jwt = info.jitsi_token;
+     }
+      jitsiApi = new window.JitsiMeetExternalAPI(info.jitsi_domain, options);
+      jitsiStarting = false;
+      reconnecting = false;
+      pageState = 'live';
+      setLiveHeader(info);
+      jitsiApi.addEventListener('videoConferenceJoined', function () {
+
+      reconnectAttempted = false;
+      reconnecting = false;
+     });
+     jitsiApi.addEventListener('videoConferenceLoaded', function () {
+      reconnectAttempted = false;
+      reconnecting = false;
+     });
+     jitsiApi.addEventListener('videoConferenceLeft', function () {
+      if (!actionTaken && !pendingAction && !finalState) {
+       leaveMeeting();
+      }
+     });
+     jitsiApi.addEventListener('readyToClose', function () {
+      if (finalState || pendingAction) {
+       disposeJitsi();
+       return;
+      }
+      if (jitsiEndRequested) {
+       jitsiEndRequested = false;
+       endMeeting(true);
+       return;
+      }
+      leaveMeeting();
+     });
+     jitsiApi.addEventListener('errorOccurred', function () {
+      if (reconnecting) {
+       stopStageGuard();
+       showReconnectFailed();
+      }
+     });
+     var frames = node.getElementsByTagName('iframe');
+     var i;
+     for (i = 0; i < frames.length; i++) {
+      frames[i].setAttribute('allow', 'camera; microphone; display-capture; autoplay; fullscreen');
+      frames[i].setAttribute('allowfullscreen', 'true');
+     }
+    }
+    if (scriptLoaded && window.JitsiMeetExternalAPI) {
+     attach();
+     return;
+    }
+    if (scriptLoading) {
+     waitForApi(attach);
+     return;
+    }
+    scriptLoading = true;
+    var script = document.createElement('script');
+    script.src = 'https://' + info.jitsi_domain + '/external_api.js';
+    script.onload = function () {
+     scriptLoading = false;
+     scriptLoaded = true;
+     attach();
+    };
+    script.onerror = function () {
+     scriptLoading = false;
+     jitsiStarting = false;
+     stopStageGuard();
+     showReconnectFailed();
+    };
+    document.head.appendChild(script);
+   }
+   function startStageGuard() {
+    stopStageGuard();
+    stageGuardTimer = setInterval(ensureLiveStage, 2000);
+   }
+   function ensureLiveStage() {
+    if (pageState !== 'live' || userLeft || finalState || pendingAction || reconnecting || jitsiStarting || !currentInfo) {
+     return;
+    }
+    var node = document.getElementById('gm-jitsi');
+    var frames = stageNode.getElementsByTagName('iframe');
+    if (node && node.parentNode === stageNode && frames.length > 0) {
+     return;
+    }
+    if (!reconnectAttempted) {
+     reconnectAttempted = true;
+     reconnecting = true;
+     var reason = !node ? 'Jitsi container missing while live' : 'Jitsi iframe missing while live';
+     showReconnecting(reason);
+     if (jitsiApi) {
+      var api = jitsiApi;
+      jitsiApi = null;
+      if (api.dispose) {
+       api.dispose();
+      }
+     }
+     stopTracks();
+     setTimeout(function () {
+      reconnecting = false;
+      startJitsi(currentInfo, reason);
+     }, 400);
+     return;
+    }
+    if (!jitsiApi && !jitsiStarting && !reconnecting) {
+     stopStageGuard();
+     showReconnectFailed();
+    }
+   }
+   function applyInfo(info, source) {
+    if (!info) {
+     return;
+    }
+    currentInfo = info;
+    updateHeader(info);
+    if (info.state === 'ended') {
+     userLeft = false;
+     pageState = 'ended';
+     stopStatusCheck();
+     stopStageGuard();
+     disposeJitsi();
+     showEndedInitial(info);
+     return;
+    }
+    if (info.state === 'cancelled') {
+     userLeft = false;
+     pageState = 'cancelled';
+     stopStatusCheck();
+     stopStageGuard();
+     disposeJitsi();
+     showCancelledInitial(info);
+     return;
+    }
+    if (info.state === 'not_member') {
+     finalState = true;
+     pageState = 'not_member';
+     stopStatusCheck();
+     stopStageGuard();
+     disposeJitsi();
+     showNotMember();
+     return;
+    }
+    if (info.state === 'not_found') {
+     finalState = true;
+     pageState = 'error';
+     stopStatusCheck();
+     stopStageGuard();
+     disposeJitsi();
+     showUnknown();
+     return;
+    }
+    if (info.state === 'early') {
+     finalState = false;
+     pageState = 'early';
+     stopStatusCheck();
+     stopStageGuard();
+     disposeJitsi();
+     showEarly(info);
+     return;
+    }
+    if (info.state === 'live') {
+     if (pageState === 'ended' || pageState === 'cancelled' || userLeft || pageState === 'left' || reconnecting || jitsiStarting) {
+      return;
+     }
+     finalState = false;
+     pageState = 'live';
+     if (jitsiApi && document.getElementById('gm-jitsi') && stageNode.style.display !== 'none') {
+      setLiveHeader(info);
+      ensureLiveStage();
+      return;
+     }
+     showLive(info, source || 'joining live meeting');
+     return;
+    }
+    finalState = true;
+    pageState = 'error';
+    stopStatusCheck();
+    stopStageGuard();
+    disposeJitsi();
+    showUnknown();
+   }
+   function render(info) {
+    applyInfo(info, 'render');
+   }
+   function handleStatusPayload(payload) {
+    if (!payload || pendingAction || !payload.message || typeof payload.message !== 'object') {
+     return;
+    }
+    var info = payload.message;
+    if (meetingId && info.name && info.name !== meetingId) {
+     return;
+    }
+    if (info.state === 'ended' || info.state === 'cancelled') {
+     applyInfo(info, 'status');
+     return;
+    }
+    if (userLeft || pageState === 'left') {
+     currentInfo = info;
+     updateHeader(info);
+     return;
+    }
+    applyInfo(info, 'status');
+   }
+
+  function loadInfo(silent) {
+   if (actionTaken || pendingAction) {
+    return;
+   }
+   if (!silent) {
+    showLoading();
+   }
+   fetch(apiRoot + 'get_meeting_join_info?meeting=' + encodeURIComponent(meetingId), { credentials: 'same-origin' }).then(function (response) {
+    if (response.status === 403) {
+     window.location.href = '/login?redirect-to=' + encodeURIComponent(window.location.pathname + window.location.search);
+     return null;
+    }
+    if (response.status >= 400) {
+     if (!silent) {
+      showUnknown();
+     }
+     return null;
+    }
+    return response.json();
+   }).then(function (payload) {
+    if (!payload) {
+     return;
+    }
+    if (payload.exception || !payload.message || typeof payload.message !== 'object') {
+     if (!silent) {
+      showUnknown();
+     }
+     return;
+    }
+    handleStatusPayload(payload);
+   }, function () {
+    if (!silent) {
+     showUnknown();
+    }
+   });
+  }
+  function startStatusCheck() {
+   stopStatusCheck();
+   statusTimer = setInterval(function () {
+     if (pendingAction || !currentInfo || finalState) {
+
+     return;
+    }
+    if (currentInfo.state !== 'live' && !userLeft) {
+     return;
+    }
+    fetch(apiRoot + 'get_meeting_join_info?meeting=' + encodeURIComponent(meetingId), { credentials: 'same-origin' }).then(function (response) {
+     if (response.status >= 400) {
+      return null;
+     }
+     return response.json();
+    }).then(function (payload) {
+     handleStatusPayload(payload);
+    }, function () {
+    });
+    }, 1000);
+   }
+
+  function applyRealtimePayload(data) {
+   if (!data || pendingAction || finalState) {
+    return;
+   }
+   if (data.origin && data.origin === pageOriginId) {
+    return;
+   }
+   if (data.name && data.name !== meetingId) {
+    return;
+   }
+   realtimeWorking = true;
+   var status = String(data.status || '');
+   if (status === 'Ended' || status === 'Cancelled') {
+    var info = currentInfo || {};
+    info.status = status;
+    info.state = status === 'Ended' ? 'ended' : 'cancelled';
+    info.ended_by_name = data.ended_by_name || info.ended_by_name || '';
+    info.cancelled_by_name = data.cancelled_by_name || info.cancelled_by_name || '';
+    info.duration_label = data.duration_label || info.duration_label || '';
+    render(info);
+    return;
+   }
+   loadInfo(true);
+  }
+   function bindRealtime() {
+    if (window.frappe && window.frappe.realtime && window.frappe.realtime.on) {
+     window.frappe.realtime.on('meeting_updated', applyRealtimePayload);
+    }
+   }
+   bindRealtime();
+  document.addEventListener('visibilitychange', function () {
+   if (document.visibilityState !== 'visible' || finalState) {
+    return;
+   }
+   clearError();
+   loadInfo(true);
+  });
+  window.gmMeeting = {
+   end: function () {
+    endMeeting(true);
+   },
+   rejoin: function () {
+    userLeft = false;
+    loadInfo();
+   },
+   refresh: function () {
+    loadInfo(true);
+   },
+   hangup: function () {
+    jitsiEndRequested = true;
+    if (jitsiApi && jitsiApi.executeCommand) {
+     jitsiApi.executeCommand('hangup');
+    } else if (currentInfo && currentInfo.can_end) {
+     endMeeting(true);
+    } else {
+     leaveMeeting();
+    }
+   },
+   origin: pageOriginId
+  };
+
+ window.addEventListener('beforeunload', function () {
+  disposeJitsi();
+ });
+ window.addEventListener('pagehide', function () {
+  disposeJitsi();
+ });
+ if (!meetingId) {
+  showUnknown();
+ } else {
+  loadInfo();
+ }
+}());
+</script>

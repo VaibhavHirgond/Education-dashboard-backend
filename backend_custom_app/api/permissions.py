@@ -562,9 +562,13 @@ def _instructor_scope_condition(doctype, user):
             return "`tabStudent`.`name` = ''"
         return f"`tabStudent`.`name` in ({student_values})"
 
+    if doctype == "Student Attendance":
+        if not groups:
+            return "`tabStudent Attendance`.`student_group` = ''"
+        return f"`tabStudent Attendance`.`student_group` in ({group_values})"
+
     if doctype in (
         "Program Enrollment",
-        "Student Attendance",
         "Student Leave Application",
         "Assessment Result",
     ):
@@ -686,3 +690,22 @@ def student_has_permission(doc, ptype=None, user=None, **kwargs):
     """``has_permission`` hook entry point (returns True to allow)."""
 
     return _student_allowed(doc, user or frappe.session.user)
+
+
+def instructor_attendance_query_conditions(user, doctype=None):
+    if is_instructor_portal(user):
+        return _instructor_scope_condition("Student Attendance", user)
+
+    return student_query_conditions(user, doctype or "Student Attendance")
+
+
+def instructor_attendance_has_permission(doc, ptype=None, user=None, **kwargs):
+    user = user or frappe.session.user
+
+    if not is_instructor_portal(user):
+        return student_has_permission(doc, ptype, user, **kwargs)
+
+    if ptype in ("read", "list"):
+        return (getattr(doc, "student_group", "") or "") in get_instructor_groups(user)
+
+    return student_has_permission(doc, ptype, user, **kwargs)

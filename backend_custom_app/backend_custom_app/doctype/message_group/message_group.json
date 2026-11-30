@@ -12,6 +12,7 @@
    "is_default",
    "description",
    "send_mode",
+   "meeting_policy",
    "members"
   ],
  "fields": [
@@ -56,6 +57,13 @@
     "fieldtype": "Select",
     "label": "Send Mode",
     "options": "everyone\nadmins_instructors\nselected"
+   },
+   {
+    "default": "group_admins",
+    "fieldname": "meeting_policy",
+    "fieldtype": "Select",
+    "label": "Meeting Policy",
+    "options": "group_admins\nall_members"
    },
    {
     "fieldname": "members",

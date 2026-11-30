@@ -1,0 +1,32 @@
+[
+ {
+  "allow_edit": 0,
+  "disable_auto_refresh": 0,
+  "disable_automatic_recency_filters": 0,
+  "disable_comment_count": 0,
+  "disable_count": 0,
+  "disable_scrolling": 0,
+  "disable_sidebar_stats": 0,
+  "docstatus": 0,
+  "doctype": "List View Settings",
+  "fields": "[{\"label\": \"Student Name\", \"fieldname\": \"student_name\"}, {\"label\": \"Student Group\", \"fieldname\": \"student_group\"}, {\"label\": \"Date\", \"fieldname\": \"date\"}, {\"type\": \"Status\", \"label\": \"Status\", \"fieldname\": \"status_field\"}, {\"label\": \"Course Schedule\", \"fieldname\": \"course_schedule\"}]",
+  "modified": "2026-11-29 15:30:08.072242",
+   "name": "Student Attendance",
+   "show_tags": 0
+  },
+  {
+   "allow_edit": 0,
+   "disable_auto_refresh": 0,
+   "disable_automatic_recency_filters": 0,
+   "disable_comment_count": 0,
+   "disable_count": 0,
+   "disable_scrolling": 0,
+   "disable_sidebar_stats": 0,
+   "docstatus": 0,
+   "doctype": "List View Settings",
+   "fields": "[{\"label\": \"Employee Name\", \"fieldname\": \"employee_name\"}, {\"label\": \"Attendance Date\", \"fieldname\": \"attendance_date\"}, {\"type\": \"Status\", \"label\": \"Status\", \"fieldname\": \"status_field\"}, {\"label\": \"Department\", \"fieldname\": \"department\"}, {\"label\": \"In Time\", \"fieldname\": \"in_time\"}, {\"label\": \"Out Time\", \"fieldname\": \"out_time\"}]",
+   "modified": "2026-11-29 16:00:00.000000",
+   "name": "Attendance",
+   "show_tags": 0
+  }
+]

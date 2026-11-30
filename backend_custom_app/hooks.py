@@ -5,6 +5,25 @@ app_description = "Backend Desk Custom Application"
 app_email = "vaibhavhirgond2004@gmail.com"
 app_license = "mit"
 
+fixtures = [
+    {
+        "dt": "Property Setter",
+        "filters": [
+            [
+                "doc_type",
+                "in",
+                ["Student Attendance", "Attendance"],
+            ]
+        ],
+    },
+    {
+        "dt": "List View Settings",
+        "filters": [
+            ["name", "in", ["Student Attendance", "Attendance"]]
+        ],
+    },
+]
+
 # Apps
 # ------------------
 
@@ -26,7 +45,10 @@ app_license = "mit"
 
 # include js, css files in header of desk.html
 # app_include_css = "/assets/backend_custom_app/css/backend_custom_app.css"
-app_include_js = "/assets/backend_custom_app/js/messages_notifications.js?v=11"
+app_include_js = [
+    "/assets/backend_custom_app/js/messages_notifications.js?v=11",
+    "/assets/backend_custom_app/js/attendance_list_filters.js?v=1",
+]
 
 # include js, css files in header of web template
 # web_include_css = "/assets/backend_custom_app/css/backend_custom_app.css"
@@ -144,6 +166,14 @@ has_permission = {
     for doctype in RESTRICTED_FOR_STUDENTS
 }
 
+permission_query_conditions["Student Attendance"] = (
+    "backend_custom_app.api.permissions.instructor_attendance_query_conditions"
+)
+
+has_permission["Student Attendance"] = (
+    "backend_custom_app.api.permissions.instructor_attendance_has_permission"
+)
+
 # Course visibility follows the logged-in instructor's Instructor Log
 # assignments: an instructor can only list, search, open and edit the
 # courses the Administrator assigned to them on their own log rows.
@@ -206,6 +236,7 @@ doc_events = {
 }
 
 scheduler_events = {
+    "all": ["backend_custom_app.api.messages.process_meeting_schedule"],
     "daily": ["backend_custom_app.api.student_notifications.notify_upcoming_classes"]
 }
 # Scheduled Tasks

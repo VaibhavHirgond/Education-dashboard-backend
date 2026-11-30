@@ -21,6 +21,11 @@ from __future__ import annotations
 import frappe
 from frappe.utils import add_months, flt, get_first_day, getdate, nowdate
 
+from backend_custom_app.api.attendance_scope import (
+	dedupe_student_rows,
+	matching_student_groups,
+	student_attendance_rows,
+)
 from backend_custom_app.api.permissions import require_staff
 
 MONTH_ABBRS = (
@@ -47,6 +52,9 @@ TEACHER_ATTENDANCE_NOTE = (
 @frappe.whitelist(methods=["GET"])
 def get_admin_dashboard(
     academic_year: str | None = None,
+    academic_term: str | None = None,
+    program: str | None = None,
+    student_group: str | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
 ):
@@ -64,9 +72,17 @@ def get_admin_dashboard(
 
     period = _resolve_period(academic_year, start_date, end_date)
 
+    student_scope = {
+        "academic_year": academic_year or period.get("academic_year"),
+        "academic_term": academic_term,
+        "program": program,
+        "student_group": student_group,
+        "docstatus": "Submitted",
+    }
+
     return {
         "period": period,
-        "students": _students_summary(period),
+        "students": _students_summary(period, student_scope),
         "teachers": _teachers_summary(period),
         "fees": _fees_summary(period),
         "attendance": _attendance_summary(period),
@@ -181,40 +197,64 @@ def _resolve_period(
 # ---------------------------------------------------------------------------
 
 
-def _students_summary(period: dict) -> dict:
-    # All-time total: the size of the school is not date-filtered.
-    total = frappe.db.count("Student", {"enabled": 1})
+def _students_summary(period: dict, scope: dict | None = None) -> dict:
+    return summarize_student_attendance(period, scope)
 
-    # Submitted Student Attendance rows inside the selected period.
-    # A student is counted absent only when an Absent record exists.
-    rows = frappe.db.sql(
-        """
-        SELECT student, status, COUNT(*) AS records
-        FROM `tabStudent Attendance`
-        WHERE docstatus = 1
-          AND date BETWEEN %s AND %s
-          AND status IN ('Present', 'Absent')
-        GROUP BY student, status
-        """,
-        (period["from_date"], period["to_date"]),
-        as_dict=True,
+
+def summarize_student_attendance(
+    period: dict,
+    scope: dict | None = None,
+    allowed_groups: list | None = None,
+    student_total: int | None = None,
+) -> dict:
+    total = (
+        frappe.db.count("Student", {"enabled": 1})
+        if student_total is None
+        else student_total
     )
 
-    present_students = {row.student for row in rows if row.status == "Present"}
-    absent_students = {row.student for row in rows if row.status == "Absent"}
-    present_records = sum(int(row.records or 0) for row in rows if row.status == "Present")
-    absent_records = sum(int(row.records or 0) for row in rows if row.status == "Absent")
+    scoped = dict(scope or {})
+    scoped["docstatus"] = "Submitted"
 
-    present_today = frappe.db.sql(
-        """
-        SELECT COUNT(DISTINCT student)
-        FROM `tabStudent Attendance`
-        WHERE docstatus = 1
-          AND date = %s
-          AND status = 'Present'
-        """,
-        getdate(nowdate()),
-    )[0][0]
+    groups = matching_student_groups(scoped, allowed_groups=allowed_groups)
+    rows = student_attendance_rows(
+        scoped,
+        period["from_date"],
+        period["to_date"],
+        group_names=groups,
+    )
+    rows = dedupe_student_rows(rows, prefer_present=True)
+
+    present_rows = [row for row in rows if row.status == "Present"]
+    absent_rows = [row for row in rows if row.status == "Absent"]
+    present_students = {row.student for row in present_rows}
+    absent_students = {row.student for row in absent_rows}
+    present_records = len(present_rows)
+    absent_records = len(absent_rows)
+
+    if allowed_groups is None:
+        present_today = frappe.db.sql(
+            """
+            SELECT COUNT(DISTINCT student)
+            FROM `tabStudent Attendance`
+            WHERE docstatus = 1
+              AND date = %s
+              AND status = 'Present'
+            """,
+            getdate(nowdate()),
+        )[0][0]
+    else:
+        today_scope = dict(scoped)
+        today_scope["status"] = "Present"
+        today_rows = student_attendance_rows(
+            today_scope,
+            nowdate(),
+            nowdate(),
+            group_names=groups,
+        )
+        present_today = len(
+            dedupe_student_rows(today_rows, prefer_present=True)
+        )
 
     return {
         "total": int(total or 0),
@@ -270,37 +310,35 @@ def _teachers_summary(period: dict) -> dict:
             )
         return empty
 
-    rows = frappe.db.sql(
-        """
-        SELECT employee, status, COUNT(*) AS records
-        FROM `tabAttendance`
-        WHERE docstatus = 1
-          AND employee IN %(employees)s
-          AND attendance_date BETWEEN %(from_date)s AND %(to_date)s
-          AND status IN ('Present', 'Absent')
-        GROUP BY employee, status
-        """,
-        {
-            "employees": tuple(employees),
-            "from_date": period["from_date"],
-            "to_date": period["to_date"],
+    rows = frappe.get_all(
+        "Attendance",
+        filters={
+            "docstatus": 1,
+            "employee": ["in", employees],
+            "attendance_date": ["between", [period["from_date"], period["to_date"]]],
+            "status": ["in", ["Present", "Absent"]],
         },
-        as_dict=True,
+        fields=["employee", "attendance_date", "status"],
+        limit_page_length=100000,
     )
 
-    present_employees = {row.employee for row in rows if row.status == "Present"}
-    absent_employees = {row.employee for row in rows if row.status == "Absent"}
+    best = {}
+    for row in rows:
+        key = (row.employee, row.attendance_date)
+        if key not in best or (row.status == "Present" and best[key].status != "Present"):
+            best[key] = row
+
+    present_rows = [row for row in best.values() if row.status == "Present"]
+    absent_rows = [row for row in best.values() if row.status == "Absent"]
+    present_employees = {row.employee for row in present_rows}
+    absent_employees = {row.employee for row in absent_rows}
 
     return {
         "total": int(total or 0),
         "present": len(present_employees),
         "absent": len(absent_employees),
-        "present_records": sum(
-            int(row.records or 0) for row in rows if row.status == "Present"
-        ),
-        "absent_records": sum(
-            int(row.records or 0) for row in rows if row.status == "Absent"
-        ),
+        "present_records": len(present_rows),
+        "absent_records": len(absent_rows),
         "linked_employees": len(employees),
         "present_available": True,
         "note": TEACHER_ATTENDANCE_NOTE,

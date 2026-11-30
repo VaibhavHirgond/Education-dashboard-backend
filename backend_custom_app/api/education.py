@@ -17,6 +17,7 @@ from frappe.utils import (
     nowdate
 )
 
+from backend_custom_app.api.dashboard import summarize_student_attendance
 from backend_custom_app.api.permissions import (
     get_instructor_courses,
     get_instructor_groups,
@@ -308,6 +309,134 @@ def get_dashboard(start_date=None, end_date=None):
         start_date, end_date = get_first_day(nowdate()), nowdate()
 
     return _admin_dashboard(*_normalize_dashboard_dates(start_date, end_date))
+
+
+def _validate_student_attendance_dates(start_date=None, end_date=None):
+    today = getdate(nowdate())
+    start_value = str(start_date or "").strip()
+    end_value = str(end_date or "").strip()
+
+    if not start_value and not end_value:
+        return today, today
+
+    if not start_value or not end_value:
+        frappe.throw(
+            "Both start date and end date are required.",
+            frappe.ValidationError,
+        )
+
+    try:
+        start = getdate(start_value)
+        end = getdate(end_value)
+    except Exception:
+        frappe.throw(
+            "Enter valid start and end dates.",
+            frappe.ValidationError,
+        )
+
+    if start > end:
+        frappe.throw(
+            "Start date cannot be later than end date.",
+            frappe.ValidationError,
+        )
+
+    return start, end
+
+
+def _get_instructor_students_attendance(
+    start_date=None,
+    end_date=None,
+    student_group=None,
+):
+    user = frappe.session.user
+
+    if not is_instructor_portal(user):
+        frappe.throw(
+            "This dashboard is only available to instructor accounts.",
+            frappe.PermissionError,
+        )
+
+    groups = get_instructor_groups(user)
+    start, end = _validate_student_attendance_dates(start_date, end_date)
+    selected_group = str(student_group or "").strip()
+
+    if selected_group and selected_group not in groups:
+        frappe.throw(
+            "Student group is not assigned to this instructor.",
+            frappe.PermissionError,
+        )
+
+    students = sorted(set(get_instructor_students(user)))
+    enabled_students = []
+
+    if students:
+        enabled_students = frappe.get_all(
+            "Student",
+            filters={"name": ["in", students], "enabled": 1},
+            pluck="name",
+            limit_page_length=0,
+        )
+
+    summary = summarize_student_attendance(
+        {"from_date": start.isoformat(), "to_date": end.isoformat()},
+        {"student_group": selected_group, "docstatus": "Submitted"},
+        allowed_groups=groups,
+        student_total=len(set(enabled_students)),
+    )
+
+    options = []
+
+    if groups:
+        rows = frappe.get_all(
+            "Student Group",
+            filters={"name": ["in", groups]},
+            fields=["name", "student_group_name"],
+            order_by="student_group_name asc",
+            limit_page_length=0,
+        )
+
+        for row in rows:
+            options.append(
+                {
+                    "value": row.name,
+                    "label": row.student_group_name or row.name,
+                }
+            )
+
+    return {
+        "start_date": start.isoformat(),
+        "end_date": end.isoformat(),
+        "student_group": selected_group,
+        "student_groups": options,
+        "total_students": summary["total"],
+        "present": summary["present"],
+        "absent": summary["absent"],
+        "present_records": summary["present_records"],
+        "absent_records": summary["absent_records"],
+    }
+
+
+@frappe.whitelist(methods=["GET"])
+def get_instructor_students_attendance(
+    start_date=None,
+    end_date=None,
+    student_group=None,
+):
+    try:
+        return _get_instructor_students_attendance(
+            start_date,
+            end_date,
+            student_group,
+        )
+    except Exception:
+        frappe.logger("instructor_dashboard").exception(
+            "Instructor student attendance failed for %s",
+            frappe.session.user,
+        )
+        frappe.throw(
+            "Could not load attendance. Try again.",
+            frappe.ValidationError,
+        )
 
 
 # =========================================================
@@ -710,6 +839,10 @@ def _instructor_attendance_today_and_trend(
         "today_recorded": 0,
         "today_percentage": None,
         "trend": [],
+        "trend_range": {
+            "start_date": effective_start.isoformat(),
+            "end_date": effective_end.isoformat(),
+        },
     }
 
     if not students:
@@ -730,7 +863,10 @@ def _instructor_attendance_today_and_trend(
 
     for row in rows:
         date_key = row.date.isoformat() if hasattr(row.date, "isoformat") else str(row.date)
-        by_date.setdefault(date_key, {})[row.student] = row.status or ""
+        statuses = by_date.setdefault(date_key, {})
+        current = statuses.get(row.student)
+        if not current or (row.status == "Present" and current != "Present"):
+            statuses[row.student] = row.status or ""
 
     def _day_summary(date_key):
         statuses = by_date.get(date_key) or {}
@@ -773,6 +909,10 @@ def _instructor_attendance_today_and_trend(
         "today_recorded": today_summary["recorded"],
         "today_percentage": today_summary["percentage"],
         "trend": trend,
+        "trend_range": {
+            "start_date": effective_start.isoformat(),
+            "end_date": effective_end.isoformat(),
+        },
     }
 
 
