@@ -18,9 +18,10 @@ DEFAULT_STAFF_GROUP_NAME = "Admin & Instructors"
 DEFAULT_ALL_GROUP_NAME = "All Members"
 MESSAGE_NOTIFICATION_TYPE = "Alert"
 MESSAGE_NOTIFICATION_APP = "education"
-MESSAGE_NOTIFICATION_LINK = "/desk/messages"
-MESSAGE_NOTIFICATION_LINKS = ["/desk/messages", "/student-portal#/messages"]
-MESSAGE_NOTIFICATION_LINK_PREFIXES = ["/desk/messages%", "/student-portal#/messages%"]
+DESK_MESSAGES_FALLBACK = "/desk/education/messages"
+STUDENT_MESSAGES_ROUTE = "/student-portal#/messages"
+MESSAGE_NOTIFICATION_LINKS = [DESK_MESSAGES_FALLBACK, STUDENT_MESSAGES_ROUTE]
+MESSAGE_NOTIFICATION_LINK_PREFIXES = [DESK_MESSAGES_FALLBACK + "%", STUDENT_MESSAGES_ROUTE + "%"]
 MESSAGE_MARKER_PATTERN = re.compile(r"\[messages:([^\]]+)\]")
 SHARED_LINK_PATTERN = re.compile(r"https?://[^\s<]+", re.IGNORECASE)
 HTML_TAG_PATTERN = re.compile(r"<[^>]*>")
@@ -2170,11 +2171,26 @@ def _group_label(group):
     return frappe.db.get_value("Message Group", group, "group_name") or group
 
 
+def _messages_base_route_for_user(user):
+    if _get_role_label(user) == "Student":
+        return STUDENT_MESSAGES_ROUTE
+    module = frappe.db.get_value("Page", "messages", "module")
+    if module:
+        module_route = frappe.scrub(str(module))
+        if module_route:
+            return "/desk/" + module_route + "/messages"
+    return DESK_MESSAGES_FALLBACK
+
+
+@frappe.whitelist()
+def get_messages_base_route():
+    return _messages_base_route_for_user(frappe.session.user)
+
+
 def _notification_link_for(user, group):
     encoded = quote(str(group), safe="")
-    if _get_role_label(user) == "Student":
-        return "/student-portal#/messages?group=" + encoded
-    return "/desk/messages?group=" + encoded
+    base_route = _messages_base_route_for_user(user)
+    return base_route + "?group=" + encoded
 
 
 def _message_notification_logs(user, read=0):

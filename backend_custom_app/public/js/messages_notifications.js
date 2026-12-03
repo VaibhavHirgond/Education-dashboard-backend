@@ -1,3 +1,14 @@
+var backendMessagesRouteKey = 'backend_custom_app.messages.base_route'
+var backendMessagesFallback = '/desk/education/messages'
+
+function getBackendMessagesRoute() {
+  var route = window.localStorage.getItem(backendMessagesRouteKey) || ''
+  if (route.indexOf('/desk/') === 0 || route.indexOf('/student-portal') === 0) {
+    return route.split('?')[0].split('#')[0] || backendMessagesFallback
+  }
+  return backendMessagesFallback
+}
+
 if (!window.messages_csrf_retry_patched) {
   window.messages_csrf_retry_patched = true
   var csrfPatchTries = 0
@@ -125,7 +136,8 @@ if (!window.messages_toast_listener_bound) {
       var visibleDeskGroup = function() {
         var path = window.location.pathname || ''
         var route = frappe.get_route ? frappe.get_route() : []
-        var inMessages = path.indexOf('/desk/messages') >= 0 || (route.length > 0 && route[0] === 'messages')
+        var storedRoute = getBackendMessagesRoute()
+        var inMessages = path.indexOf(storedRoute) >= 0 || (route.length > 0 && route[0] === 'messages')
         if (!inMessages) {
           return ''
         }
@@ -151,7 +163,7 @@ if (!window.messages_toast_listener_bound) {
         }
         playDeskNotificationSound()
         var inMessages = false
-        if (window.location.pathname.indexOf('/desk/messages') >= 0) {
+        if (window.location.pathname.indexOf(getBackendMessagesRoute()) >= 0) {
           inMessages = true
         }
         if (!inMessages && frappe.get_route) {
@@ -171,10 +183,13 @@ if (!window.messages_toast_listener_bound) {
           indicator: 'blue'
         }, 8, {
           'open-messages': function() {
+            var base = getBackendMessagesRoute()
             if (data.group) {
-              window.location.href = '/desk/messages?group=' + encodeURIComponent(data.group)
+              window.location.href = base.indexOf('/student-portal') === 0
+                ? '/student-portal#/messages?group=' + encodeURIComponent(data.group)
+                : base + '?group=' + encodeURIComponent(data.group)
             } else {
-              window.location.href = '/desk/messages'
+              window.location.href = base
             }
           }
         })

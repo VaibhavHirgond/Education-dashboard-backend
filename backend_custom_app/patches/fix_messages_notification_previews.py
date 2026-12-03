@@ -3,6 +3,8 @@ import re
 
 import frappe
 
+from backend_custom_app.api.messages import DESK_MESSAGES_FALLBACK, STUDENT_MESSAGES_ROUTE
+
 from backend_custom_app.api.messages import (
     _message_preview_text,
     _user_display_name,
@@ -68,8 +70,8 @@ def execute():
             "subject": ["like", "New message in %"],
         },
         or_filters=[
-            ["link", "like", "/desk/messages%"],
-            ["link", "like", "/student-portal#/messages%"],
+            ["link", "like", DESK_MESSAGES_FALLBACK + "%"],
+            ["link", "like", STUDENT_MESSAGES_ROUTE + "%"],
         ],
         fields=["name", "subject", "description", "link", "creation"],
         order_by="name asc",

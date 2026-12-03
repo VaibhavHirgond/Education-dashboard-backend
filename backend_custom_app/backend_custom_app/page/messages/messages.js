@@ -27,6 +27,90 @@ frappe.pages['messages'].on_page_load = function (wrapper) {
     frame.style.display = 'block';
     page.main[0].appendChild(frame);
 
+    function resolveDeskTheme() {
+        var parentRoot = document.documentElement;
+        var theme = String(parentRoot.getAttribute('data-theme') || '').toLowerCase();
+        var themeMode = String(parentRoot.getAttribute('data-theme-mode') || '').toLowerCase();
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        if (themeMode === 'automatic' || themeMode === 'auto') {
+            return prefersDark ? 'dark' : 'light';
+        }
+        if (themeMode === 'dark' || themeMode === 'light') {
+            return themeMode;
+        }
+        if (theme === 'dark' || theme === 'light') {
+            return theme;
+        }
+        return prefersDark ? 'dark' : 'light';
+    }
+
+    function syncFrameTheme() {
+        var currentTheme = resolveDeskTheme();
+        var activeFrame = window.messagesFrameThemeSync && window.messagesFrameThemeSync.frame ? window.messagesFrameThemeSync.frame : frame;
+        var frameRoot = activeFrame.contentDocument && activeFrame.contentDocument.documentElement;
+        if (frameRoot) {
+            frameRoot.setAttribute('data-theme', currentTheme);
+            frameRoot.setAttribute('data-theme-mode', currentTheme);
+            frameRoot.style.colorScheme = currentTheme;
+            frameRoot.classList.add('qb-theme-syncing');
+            window.setTimeout(function () {
+                frameRoot.classList.remove('qb-theme-syncing');
+            }, 220);
+        }
+        if (activeFrame.contentWindow) {
+            activeFrame.contentWindow.postMessage({
+                type: 'backend-dashboard-theme',
+                theme: currentTheme
+            }, window.location.origin);
+        }
+    }
+
+    if (!window.messagesFrameThemeSync) {
+        window.messagesFrameThemeSync = {
+            observer: new MutationObserver(syncFrameTheme),
+            media: window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null,
+            frame: frame
+        };
+        window.messagesFrameThemeSync.observer.observe(document.documentElement, {
+            attributes: true,
+            attributeFilter: ['data-theme', 'data-theme-mode']
+        });
+        if (window.messagesFrameThemeSync.media) {
+            window.messagesFrameThemeSync.media.addEventListener('change', syncFrameTheme);
+        }
+        document.addEventListener('visibilitychange', function () {
+            if (document.visibilityState === 'hidden') {
+                window.messagesFrameThemeSync.observer.disconnect();
+            } else {
+                window.messagesFrameThemeSync.observer.observe(document.documentElement, {
+                    attributes: true,
+                    attributeFilter: ['data-theme', 'data-theme-mode']
+                });
+                syncFrameTheme();
+            }
+        });
+        window.addEventListener('pagehide', function () {
+            window.messagesFrameThemeSync.observer.disconnect();
+        });
+        window.addEventListener('pageshow', function () {
+            window.messagesFrameThemeSync.observer.observe(document.documentElement, {
+                attributes: true,
+                attributeFilter: ['data-theme', 'data-theme-mode']
+            });
+            syncFrameTheme();
+        });
+    } else {
+        window.messagesFrameThemeSync.frame = frame;
+    }
+
+    frame.addEventListener('load', syncFrameTheme);
+
+    var messagesRouteKey = 'backend_custom_app.messages.base_route';
+    var cleanBaseRoute = window.location.pathname.split('?')[0].split('#')[0];
+    if (cleanBaseRoute.indexOf('/desk/') === 0) {
+        window.localStorage.setItem(messagesRouteKey, cleanBaseRoute);
+    }
+
     var frameVersion = Date.now();
     var lastFrameSrc = '';
     function frameSrc() {
@@ -48,7 +132,11 @@ frappe.pages['messages'].on_page_load = function (wrapper) {
             return;
         }
         lastFrameSrc = nextSrc;
-        frame.src = nextSrc;
+        var activeFrame = window.messagesFrameThemeSync && window.messagesFrameThemeSync.frame ? window.messagesFrameThemeSync.frame : frame;
+        activeFrame.src = nextSrc;
+        if (window.location.search.indexOf('group=') >= 0) {
+            window.history.replaceState({}, '', window.location.pathname);
+        }
     }
     syncFrame();
     if (!window.messages_frame_sync_bound) {

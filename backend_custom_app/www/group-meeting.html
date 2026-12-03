@@ -18,6 +18,7 @@
   .gm-panel { width: 100%; max-width: 460px; padding: 32px 28px; border-radius: 20px; background: #fff; box-shadow: 0 18px 48px rgba(55, 65, 120, 0.12); text-align: center; }
   .gm-panel h2 { margin: 0 0 10px; font-size: 21px; color: #2b2f5c; }
   .gm-panel p { margin: 8px 0; color: #5b6285; line-height: 1.6; }
+  .gm-duration { display: block; margin-top: 8px; color: #5b6285; }
   .gm-panel a { display: inline-block; margin-top: 18px; color: #7c6ee6; font-weight: 700; text-decoration: none; }
   .gm-panel button { margin: 16px 4px 0; padding: 9px 16px; border: 0; border-radius: 10px; background: linear-gradient(105deg, #453D89, #C8499A); color: #fff; font-weight: 700; cursor: pointer; }
   .gm-spinner { width: 34px; height: 34px; margin: 0 auto 16px; border: 3px solid #e5e8fa; border-top-color: #7c6ee6; border-radius: 50%; animation: gm-spin 0.9s linear infinite; }
@@ -86,6 +87,55 @@
   var userLeft = false;
   var reconnecting = false;
   var reconnectAttempted = false;
+  var messagesRouteKey = 'backend_custom_app.messages.base_route';
+  var messagesRouteFallback = '/desk/education/messages';
+  var resolvedMessagesRoute = '';
+  function validMessagesBaseRoute(route) {
+   var value = String(route || '').split('?')[0].split('#')[0];
+   if (!value || value.indexOf('//') >= 0 || value.indexOf('\\') >= 0) {
+    return '';
+   }
+   if (value.indexOf('://') >= 0) {
+    return '';
+   }
+   if (value.indexOf('/desk/') !== 0 && value.indexOf('/student-portal') !== 0) {
+    return '';
+   }
+   var parts = value.split('/');
+   var i;
+   for (i = 0; i < parts.length; i++) {
+    if (parts[i] === '..' || parts[i] === '.') {
+     return '';
+    }
+   }
+   return value;
+  }
+  function resolveMessagesRoute() {
+   var stored = '';
+   if (window.localStorage) {
+    stored = validMessagesBaseRoute(window.localStorage.getItem(messagesRouteKey));
+   }
+   if (stored) {
+    resolvedMessagesRoute = stored;
+    return Promise.resolve(stored);
+   }
+   return fetch('/api/method/backend_custom_app.api.messages.get_messages_base_route', { credentials: 'same-origin' })
+    .then(function (response) {
+     if (!response.ok) {
+      return null;
+     }
+     return response.json();
+    })
+    .then(function (payload) {
+     var route = validMessagesBaseRoute(payload && payload.message);
+     resolvedMessagesRoute = route || messagesRouteFallback;
+     return resolvedMessagesRoute;
+    }, function () {
+     resolvedMessagesRoute = messagesRouteFallback;
+     return resolvedMessagesRoute;
+    });
+  }
+  resolveMessagesRoute();
 
  var originalGetUserMedia = null;
  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
@@ -205,10 +255,14 @@
  function backUrl() {
   var group = currentInfo && currentInfo.group ? encodeURIComponent(currentInfo.group) : '';
   var suffix = group ? '?group=' + group : '';
-  if (portalMode) {
+  var base = resolvedMessagesRoute || validMessagesBaseRoute(window.localStorage && window.localStorage.getItem(messagesRouteKey)) || messagesRouteFallback;
+  if (base.indexOf('/student-portal') === 0) {
    return '/student-portal#/messages' + suffix;
   }
-  return '/desk/messages' + suffix;
+  if (base.indexOf('/desk/') !== 0) {
+   base = messagesRouteFallback;
+  }
+  return base + suffix;
  }
  function setActions(buttons) {
   var html = '';
@@ -344,12 +398,13 @@
   function showEndedByMe(info) {
    finalState = true;
    var text = 'Meeting ended. Everyone has been disconnected.';
-   if (info && info.duration_label) {
-    text = text + ' ' + info.duration_label + '.';
-   }
+   var durationTextValue = durationText(info);
+   var duration = durationTextValue ? '<span class="gm-duration">' + esc(durationTextValue) + '</span>' : '';
    document.title = 'Meeting ended · ' + ((info && info.title) || 'Meeting');
    disposeJitsi();
-   showPanel('Meeting ended', text, [backButton()]);
+   showState('<div class="gm-panel"><h2>Meeting ended</h2><p>' + esc(text) + duration + '</p></div>');
+   setActions([backButton()]);
+   bindGenericButtons([backButton()]);
   }
    function showEndedByOther(name, info) {
     finalState = true;
@@ -357,13 +412,14 @@
     if (name) {
      text = text + ' It was ended by ' + name + '.';
     }
-    if (info && info.duration_label) {
-     text = text + ' ' + info.duration_label + '.';
-    }
+    var durationTextValue = durationText(info);
+    var duration = durationTextValue ? '<span class="gm-duration">' + esc(durationTextValue) + '</span>' : '';
 
    document.title = 'Meeting ended · ' + ((info && info.title) || 'Meeting');
    disposeJitsi();
-   showPanel('Meeting ended', text, [backButton()]);
+   showState('<div class="gm-panel"><h2>Meeting ended</h2><p>' + esc(text) + duration + '</p></div>');
+   setActions([backButton()]);
+   bindGenericButtons([backButton()]);
   }
   function showEndedInitial(info) {
    var name = info && info.ended_by_name ? info.ended_by_name : '';
@@ -377,13 +433,26 @@
    finalState = true;
    var name = info && info.cancelled_by_name ? info.cancelled_by_name : '';
    var text = name ? 'This meeting was cancelled by ' + name + '.' : 'This meeting was cancelled.';
+   var durationTextValue = durationText(info);
+   if (durationTextValue) {
+    text = text + '<span class="gm-duration">' + esc(durationTextValue) + '</span>';
+   }
    document.title = 'Meeting cancelled · ' + ((info && info.title) || 'Meeting');
-   showPanel('Meeting cancelled', text, [backButton()]);
+   showState('<div class="gm-panel"><h2>Meeting cancelled</h2><p>' + text + '</p></div>');
+   setActions([backButton()]);
+   bindGenericButtons([backButton()]);
   }
   function showCancelledByOther(name, info) {
    finalState = true;
    document.title = 'Meeting cancelled · ' + ((info && info.title) || 'Meeting');
-   showPanel('Meeting cancelled', 'This meeting was cancelled by ' + (name || 'the organiser') + '.', [backButton()]);
+   var text = 'This meeting was cancelled by ' + (name || 'the organiser') + '.';
+   var durationTextValue = durationText(info);
+   if (durationTextValue) {
+    text = text + '<span class="gm-duration">' + esc(durationTextValue) + '</span>';
+   }
+   showState('<div class="gm-panel"><h2>Meeting cancelled</h2><p>' + text + '</p></div>');
+   setActions([backButton()]);
+   bindGenericButtons([backButton()]);
   }
  function linkLabel(url) {
   var host = String(url || '').split('/')[2] || '';
@@ -413,6 +482,14 @@
    zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
   }
   return date.toLocaleString() + (zone ? ' (' + zone + ')' : '');
+ }
+ function durationText(info) {
+  var label = info && info.duration_label ? String(info.duration_label) : '';
+  var match = label.match(/(\d+)/);
+  if (!match) {
+   return '';
+  }
+  return 'Duration: ' + match[1] + ' min';
  }
  function showEarly(info) {
   var buttons = [];

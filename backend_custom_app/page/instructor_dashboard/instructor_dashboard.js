@@ -1,5 +1,8 @@
 
 frappe.pages['instructor-dashboard'].on_page_load = function (wrapper) {
+    $.getScript('/assets/backend_custom_app/js/desk_dashboard_topbar.js?v=1').done(function () {
+        backendDashboardTopbarCreate()
+    })
     const page = frappe.ui.make_app_page({
         parent: wrapper,
         title: 'Instructor Dashboard',
