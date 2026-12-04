@@ -117,29 +117,55 @@ For Jitsi meetings, the backend generates a room id and can add a JWT when the J
 
 ## Requirements
 
-- A Frappe bench using the version-16 app line, as referenced by the existing installation instructions.
-- Python 3.14 or newer, as declared in `pyproject.toml`.
-- ERPNext, because the app uses Sales Invoice and Payment Entry.
-- Education, because the app uses Student, Student Attendance, Student Group, Assessment Result, Assessment Plan, Program Enrollment and related documents.
+- A Frappe v16 bench; `frappe` is installed and managed by bench. The app is named `backend_custom_app` (`app_name = "backend_custom_app"`).
+- Python 3.14 or newer, as declared in `pyproject.toml`. No `frappe` Python dependency is listed; `frappe` is supplied by bench. `hooks.py` `required_apps` is commented out, but the code requires the apps below on the site.
+- ERPNext, because the app uses Sales Invoice and Payment Entry and ERPNext fixtures.
+- Education, because the app uses Student, Student Attendance, Student Group, Assessment Result, Assessment Plan, Program Enrollment, Instructor, Course Enrollment and related documents.
 - HRMS, because fixtures and dashboard links use the Attendance document.
-- `frontend_custom_app` is required for the Student Portal and Messages UI.
-- No Node or npm version is pinned in this repository.
+- `frontend_custom_app` is required for the Student Portal and Messages UI; install `backend_custom_app` first, then `frontend_custom_app`, then `bench migrate`.
+- `frontend_custom_app` `npm install` + `npm run build` must be run in `apps/frontend_custom_app/frontend`; `backend_custom_app` itself needs no Node/npm package install. No Node or npm version is pinned in this repository; `bench build --app backend_custom_app` uses Frappe’s bundled `esbuild`.
+- `backend_custom_app` app directory `apps/backend_custom_app`; Python package `apps/backend_custom_app/backend_custom_app`; APIs `backend_custom_app.api.*`; Desk `apps/backend_custom_app/backend_custom_app/backend_custom_app/page`.
+- `custom_login` is read-only and not required. Do not edit `frappe`, `erpnext`, `education`, `hrms`, `custom_login`, `hospitality_custom`, `healthcare`, or any other app.
 
 ## Installation and update
 
+Run from the Frappe bench root `frappe-bench`. Use real repository URLs or local `apps/` paths instead of `<repository-url>` placeholders. `bench get-app` installs into `apps/`; `bench --site ... install-app ...` installs on a site; `bench build` builds assets; `bench migrate` applies migrations/fixtures.
+
 ```bash
 cd frappe-bench
-bench get-app <repository-url>
-bench get-app <frontend-repository-url>
+
+# Required core apps are installed/managed by bench: frappe, erpnext, education, hrms.
+# Their installation is separate from installing these custom apps.
+# If not already apps/ in this bench, fetch core apps with `bench get-app ...` using your organization's sources.
+# Custom apps:
+bench get-app <repository-url>                 # backend_custom_app
+bench get-app <frontend-repository-url>        # frontend_custom_app
+
 bench --site your-site.local install-app backend_custom_app
 bench --site your-site.local install-app frontend_custom_app
 bench --site your-site.local migrate
 bench --site your-site.local clear-cache
 bench --site your-site.local clear-website-cache
+
+# Vue frontend dependencies + production output
+cd apps/frontend_custom_app/frontend
+npm install
+npm run build
+cd ../../..
+
+# Desk/custom assets + frontend assets
+bench build --app backend_custom_app
+bench build --app frontend_custom_app
 bench restart
 ```
 
-The frontend app must also be built before the portal or Desk iframe is used. See the frontend README for the build commands.
+- `backend_custom_app` app directory: `apps/backend_custom_app`; Python module: `apps/backend_custom_app/backend_custom_app`.
+- `frontend_custom_app` app directory: `apps/frontend_custom_app`; npm package: `apps/frontend_custom_app/frontend`; production assets `apps/frontend_custom_app/frontend_custom_app/public/frontend`; generated `apps/frontend_custom_app/frontend_custom_app/www/student-portal.html`.
+- `bench build --app backend_custom_app` builds this app’s Desk/browser assets; `bench build --app frontend_custom_app` builds `frontend_custom_app`; `npm run build` in `apps/frontend_custom_app/frontend` is still required for Vue output.
+- `bench build --app backend_custom_app` links `backend_custom_app/public`; `bench build --app frontend_custom_app` links `frontend_custom_app/public`; `npm run build` must create `frontend_custom_app/public/frontend` first; `bench build` does not replace `npm run build`.
+- `bench get-app` order: `frappe`, `erpnext`, `education`, `hrms`, `backend_custom_app`, `frontend_custom_app`. No extra `custom_login`, `hospitality_custom`, `healthcare`, `kamra`, `crm`, `raven`, `payments`, `pwa_frappe`, `demo_hospitality`, `cars_management`, `changai`, `mcp-erpnext`, `kamra_git`, `nul` install is added by this app. Site roles/fixtures still need normal configuration.
+- No persistent test users, dummy data, database reset, secret printing or `sites/hotel_site_admin_credentials.txt`.
+- The frontend app must also be built before the portal or Desk iframe is used. See `apps/frontend_custom_app/README.md`.
 
 After Python changes, run migrate when DocType metadata changed, clear cache, and restart the bench. After frontend changes, rebuild the frontend and hard-refresh the browser.
 
@@ -167,21 +193,23 @@ Roles used by the code include Administrator, System Manager, Education Manager,
 ## Project structure
 
 ```text
-backend_custom_app/
-├── backend_custom_app/
-│   ├── api/                         whitelisted APIs and helpers
-│   ├── backend_custom_app/
-│   │   ├── doctype/                 custom DocType folders
-│   │   └── page/                    Desk page definitions
-│   ├── config/                      app configuration module
-│   ├── fixtures/                    Property Setter and List View Settings fixtures
-│   ├── hooks.py                     app hooks and permission overrides
-│   ├── page/                        additional Desk page definitions
-│   ├── patches/                     data and permission patches
-│   ├── patches.txt                  post-model-sync patch list
-│   ├── public/js/                   Desk browser scripts
-│   ├── templates/                   template modules
-│   └── www/group-meeting.html       standalone meeting join page
+apps/backend_custom_app/
+├── backend_custom_app/                 Python package `backend_custom_app`
+│   ├── api/                            whitelisted APIs and helpers; `set_activity`, `get_activity`, `upload_chat_attachment`
+│   ├── backend_custom_app/             app inner folder
+│   │   ├── doctype/                    custom DocType folders
+│   │   └── page/                       Desk pages; EDIT ONLY THIS `page`; `messages/messages.js`; `#backend-dashboard-topbar`; `backend-dashboard-topbar`; `backend-dashboard-topbar-style`; `backendDashboardThemeSync`; `desk_dashboard_topbar.js?v=`; `minmax(0, 460px)`
+│   ├── page/                           stale duplicate Desk `page`; never edit
+│   ├── config/                         app configuration module
+│   ├── fixtures/                       Property Setter, List View Settings, Custom Field/Property Setter fixtures
+│   ├── hooks.py                        app hooks, `app_name`, `app_include_js`, `app_include_css`, `required_apps` commented, `fixtures`, `on_login`, `after_install`
+│   ├── patches/                        data and permission patches; never edit patches/migrations for doc changes here
+│   ├── patches.txt                     post-model-sync patch list
+│   ├── public/js/                      Desk browser scripts `messages_notifications.js`, `desk_dashboard_topbar.js`, `attendance_list_filters.js`, `backend-dashboard-topbar`
+│   ├── public/css/                     Desk CSS `desk_dashboard_topbar.css`, `qb-theme-syncing`, `msg-hit`, `minmax(0, 460px)`
+│   ├── public/frontend/                generated frontend output if linked; not hand-edited
+│   ├── templates/                      template modules
+│   └── www/group-meeting.html          standalone meeting join page; do not touch meeting pages unless requested
 ├── license.txt
 ├── pyproject.toml
 └── README.md
@@ -432,7 +460,20 @@ The repository includes a pre-commit configuration with whitespace, merge-confli
 
 ## Contributing and licence
 
-Contribute only to `backend_custom_app` and `frontend_custom_app`. Do not modify Frappe, ERPNext, HRMS or Education core. Preserve existing behaviour covered by the notification tests and the browser checks before changing related code.
+Contribute only to `apps/backend_custom_app` and `apps/frontend_custom_app`. Do not modify Frappe, ERPNext, HRMS or Education core. `apps/custom_login` is read-only. Do not read `hospitality_custom` or `healthcare` code. Preserve existing behaviour covered by the notification tests and browser checks before changing related code.
+
+### Development invariants
+
+- No commits, pushes, stashes, checkouts or resets. No database reset, no dummy data, no persistent test users, no test records, no printed keys/tokens/passwords, no opening `sites/hotel_site_admin_credentials.txt`.
+- Desk pages: edit ONLY inner `apps/backend_custom_app/backend_custom_app/backend_custom_app/page`. Never edit stale outer `apps/backend_custom_app/backend_custom_app/page`.
+- Generated files are not hand-edited: `frontend_custom_app/public/frontend`, `frontend_custom_app/www/student-portal.html`, `apps/frontend_custom_app/frontend_custom_app/public/frontend`, `apps/frontend_custom_app/frontend_custom_app/www/student-portal.html`, `backend_custom_app/public/frontend`. Rebuild `npm run build`, `bench build`, `clear-cache`, `bench restart`.
+- App JavaScript style: `var`, `for`, string concatenation. No template literals, `switch`, `forEach`, `try/catch`, or comments.
+- No `!important`, `[class*=]`, `:deep`, `transition: all`, `html[data-theme="dark"] #app`, global override lists, `@deep`, `@global`.
+- Use `--qb-*`. Light look unchanged except requested; dark must work. New tokens in BOTH light and dark.
+- Smallest change. Do not rewrite working code. Do not touch `frameSrc`, `syncFrame`, `?group=` logic, notification link code, patches, migrations, meeting pages, who can send/create polls/share contacts, or unrequested `set_activity`/`get_activity` changes.
+- Keep checklist preserved: `#backend-dashboard-topbar`, `backend-dashboard-topbar`, `backend-dashboard-topbar-style`, `backendDashboardThemeSync`, `desk_dashboard_topbar.js?v=`, `data-embedded-dashboard`, `messagesFrameThemeSync`, `installPortalThemeSync`, `qb-theme-syncing`, `PortalThemeToggle`, `portal-content-fixed`, `set_activity`, `get_activity`, `upload_chat_attachment`, `msg-hit`, `aria-modal`, `isComposing`, `minmax(0, 460px)`, `qa_tools/theme_check.js`.
+- `frontend_custom_app` `PortalMenuButton`, `PortalShell`, `Sidebar`, `PortalThemeToggle`, `mobileMenuOpen`, `toggleMobileMenu`, `body.messages-chat-open`, `data-embedded-dashboard`, `portal-content-fixed`, `page-top-safe` changes belong in `apps/frontend_custom_app`.
+- `qa_tools/theme_check.js` run `node ~/frappe-v16/qa_tools/theme_check.js` in matching workspace; built output no `[class*=`, `:deep`, `transition: all`, `html[data-theme="dark"] #app`.
 
 Install the repository hooks with `pre-commit install`. Keep changes documentation or code in the custom apps only.
 
