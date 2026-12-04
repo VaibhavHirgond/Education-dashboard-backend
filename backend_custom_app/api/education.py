@@ -729,7 +729,47 @@ def _instructor_dashboard(start_date=None, end_date=None):
         "upcoming_sessions": upcoming_sessions,
         "pending_leave_requests": pending_leaves,
         "attendance": attendance_stats,
+        "trends": _instructor_trends(attendance_stats, scheduled_sessions, start, end),
         "filters": {"start_date": start.isoformat(), "end_date": end.isoformat()},
+    }
+
+
+def _instructor_trends(attendance_stats, scheduled_sessions, start, end):
+    """Real daily trend series (numbers, no dummy data) for key-metric sparklines."""
+    trend = attendance_stats.get("trend") or []
+
+    percentage = []
+    present = []
+    absent = []
+    students = []
+    for day in trend:
+        percentage.append(day.get("percentage"))
+        present.append(int(day.get("present") or 0))
+        absent.append(int(day.get("absent") or 0))
+        students.append(int(day.get("present") or 0))
+
+    trend_range = attendance_stats.get("trend_range") or {}
+    range_start = getdate(trend_range.get("start_date") or start)
+    range_end = getdate(trend_range.get("end_date") or end)
+
+    sessions_by_day = {}
+    for session in scheduled_sessions:
+        day_key = session.get("date") or ""
+        if day_key:
+            sessions_by_day[day_key] = sessions_by_day.get(day_key, 0) + 1
+
+    sessions = []
+    cursor = range_start
+    while cursor <= range_end:
+        sessions.append(sessions_by_day.get(cursor.isoformat(), 0))
+        cursor = add_days(cursor, 1)
+
+    return {
+        "attendance": percentage,
+        "present": present,
+        "absent": absent,
+        "students": students,
+        "sessions": sessions,
     }
 
 
@@ -938,6 +978,7 @@ def _student_dashboard(start_date=None, end_date=None):
                 "No student record is linked to this account yet. "
                 "Contact your administrator."
             ),
+            "trends": {"attendance": [], "present": [], "absent": []},
         }
 
     student = record.name
@@ -1226,8 +1267,45 @@ def _student_dashboard(start_date=None, end_date=None):
             ],
         },
         "fees": fees_payload,
+        "trends": _student_trends(attendance_rows),
         "notifications": notifications[:5],
         "leave_applications": leave_applications,
+    }
+
+
+def _student_trends(attendance_rows):
+    """Real chronological cumulative-attendance trend (numbers, no dummy data)."""
+    ordered = sorted(
+        attendance_rows,
+        key=lambda row: (row.date.isoformat() if row.date else "", row.name or ""),
+    )
+
+    attendance = []
+    present_running = 0
+    recorded_running = 0
+    present = []
+    absent = []
+    present_running_count = 0
+    absent_running_count = 0
+
+    for row in ordered:
+        status = row.status or ""
+        if status == "Present":
+            present_running += 1
+            present_running_count += 1
+            recorded_running += 1
+        elif status == "Absent":
+            absent_running_count += 1
+            recorded_running += 1
+        present.append(present_running_count)
+        absent.append(absent_running_count)
+        if recorded_running:
+            attendance.append(round((present_running / recorded_running) * 100, 1))
+
+    return {
+        "attendance": attendance,
+        "present": present,
+        "absent": absent,
     }
 
 

@@ -208,7 +208,18 @@ window.backendDashboardTopbarCreate = function (page, role) {
 	userInfo.className = 'backend-dashboard-user-info';
 	var userName = fullName;
 	var userEmail = frappe.session.user_email || frappe.session.user;
-	userInfo.innerHTML = '<strong>' + frappe.utils.escape_html(userName) + '</strong><span>' + frappe.utils.escape_html(userEmail) + '</span><span class="backend-dashboard-role">' + frappe.utils.escape_html(role) + '</span>';
+	var nameEl = document.createElement('strong');
+	nameEl.className = 'backend-dashboard-user-name';
+	nameEl.textContent = frappe.utils.escape_html(userName);
+	var emailEl = document.createElement('span');
+	emailEl.className = 'backend-dashboard-user-email';
+	emailEl.textContent = frappe.utils.escape_html(userEmail);
+	var roleEl = document.createElement('span');
+	roleEl.className = 'backend-dashboard-user-role';
+	roleEl.textContent = frappe.utils.escape_html(role);
+	userInfo.appendChild(nameEl);
+	userInfo.appendChild(emailEl);
+	userInfo.appendChild(roleEl);
 	menu.appendChild(userInfo);
 
 	function closeMenu() {

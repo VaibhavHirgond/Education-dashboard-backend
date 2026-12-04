@@ -33,6 +33,9 @@ SEND_MODE_EVERYONE = "everyone"
 SEND_MODE_ADMINS_INSTRUCTORS = "admins_instructors"
 SEND_MODE_SELECTED = "selected"
 SEND_MODES = [SEND_MODE_EVERYONE, SEND_MODE_ADMINS_INSTRUCTORS, SEND_MODE_SELECTED]
+ACTIVITY_ACTIONS = ("typing", "recording", "sending_photo", "sending_file", "stop")
+ACTIVITY_TTL_SEC = 6
+ACTIVITY_RATE_LIMIT_SEC = 1
 CUSTOM_GROUP_TYPE = "Custom"
 TYPING_RATE_LIMIT_SECONDS = 2
 MAX_IMAGE_SIZE = 10 * 1024 * 1024
@@ -87,6 +90,12 @@ EXPECTED_MIME = {
     "csv": "text/csv",
     "zip": "application/zip",
 }
+
+CHAT_DENY_EXTENSIONS = [
+    "exe", "msi", "bat", "cmd", "com", "scr", "dll", "sh", "ps1", "vbs",
+    "js", "mjs", "jar", "php", "phtml", "html", "htm", "xhtml", "svg",
+]
+CHAT_MAX_FILE_SIZE = 25 * 1024 * 1024
 
 
 def _message_cache():
@@ -158,13 +167,13 @@ def _extension(name):
 
 
 def _site_max_file_size():
-    value = frappe.conf.get("max_file_size") or 10485760
+    value = frappe.conf.get("max_file_size") or (25 * 1024 * 1024)
     try:
         value = int(value)
     except Exception:
-        value = 10485760
+        value = 25 * 1024 * 1024
     if value <= 0:
-        value = 10485760
+        value = 25 * 1024 * 1024
     return value
 
 
@@ -1899,6 +1908,81 @@ def get_group_messages(group, limit=50, before=None):
     return messages
 
 
+@frappe.whitelist(methods=["GET"])
+def search_messages(group=None, query=None, limit=20, offset=0):
+    user = frappe.session.user
+    if user == "Guest":
+        frappe.throw("Please login.", frappe.PermissionError)
+    _ensure_class_groups_for_request()
+    ensure_default_staff_group()
+    ensure_all_members_group()
+    if not group:
+        frappe.throw("Group is required.")
+    if not frappe.db.exists("Message Group", group):
+        frappe.throw("Group not found.", frappe.DoesNotExistError)
+    if not is_group_member(user, group):
+        frappe.throw("You do not have permission to search this group.", frappe.PermissionError)
+    term = str(query or "").strip()
+    if not term:
+        return []
+    lim = 20
+    try:
+        lim = int(limit)
+    except Exception:
+        lim = 20
+    if lim < 1:
+        lim = 1
+    if lim > 50:
+        lim = 50
+    off = 0
+    try:
+        off = int(offset)
+    except Exception:
+        off = 0
+    if off < 0:
+        off = 0
+    like_term = "%" + term + "%"
+    rows = frappe.db.sql("""
+        SELECT DISTINCT gm.name, gm.message_text, gm.file_name, gm.sender, gm.sent_at,
+               gm.message_type, gm.poll_question, gm.contact_user,
+               gp.question AS poll_q,
+               m.title AS meeting_title, m.description AS meeting_desc
+        FROM `tabGroup Message` gm
+        LEFT JOIN `tabGroup Poll` gp ON gm.poll = gp.name
+        LEFT JOIN `tabMessage Group Meeting` m ON gm.meeting = m.name
+        WHERE gm.group = %s
+          AND (
+            gm.message_text LIKE %s
+            OR gm.file_name LIKE %s
+            OR gm.poll_question LIKE %s
+            OR gm.contact_user LIKE %s
+            OR gp.question LIKE %s
+            OR m.title LIKE %s
+            OR m.description LIKE %s
+          )
+        ORDER BY gm.creation DESC
+        LIMIT %s OFFSET %s
+    """, (group, like_term, like_term, like_term, like_term, like_term, like_term, like_term, lim, off), as_dict=True)
+    results = []
+    i = 0
+    while i < len(rows):
+        r = rows[i]
+        results.append({
+            "name": r.get("name") or "",
+            "message_text": r.get("message_text") or "",
+            "file_name": r.get("file_name") or "",
+            "sender": r.get("sender") or "",
+            "sent_at": str(r.get("sent_at") or ""),
+            "message_type": r.get("message_type") or "text",
+            "poll_question": r.get("poll_question") or r.get("poll_q") or "",
+            "contact_user": r.get("contact_user") or "",
+            "meeting_title": r.get("meeting_title") or "",
+            "meeting_description": r.get("meeting_description") or "",
+        })
+        i = i + 1
+    return results
+
+
 @frappe.whitelist()
 def get_group_send_rules(group):
     user, group_doc = _require_send_rule_manager(group, "view send rules")
@@ -2410,6 +2494,71 @@ def upload_group_attachment(group=None, caption=None, voice_note=None):
     return payload
 
 
+@frappe.whitelist(methods=["POST"])
+def upload_chat_attachment(group=None, caption=None, voice_note=None):
+    group = group or frappe.form_dict.get("group")
+    caption = caption if caption is not None else frappe.form_dict.get("caption")
+    voice_note = voice_note if voice_note is not None else frappe.form_dict.get("voice_note")
+    user = _validate_group_for_send(group, "send files")
+    files = getattr(frappe.local.request, "files", None)
+    uploaded = files.get("file") if files else None
+    if not uploaded:
+        frappe.throw("Please choose a file.")
+    content = uploaded.read()
+    original_name = getattr(uploaded, "filename", "") or getattr(uploaded, "name", "file")
+    declared_mime = getattr(uploaded, "content_type", "") or ""
+    name = _safe_filename(original_name)
+    ext = _extension(name)
+    if ext in CHAT_DENY_EXTENSIONS:
+        frappe.throw("This file type can't be sent.")
+    limit = CHAT_MAX_FILE_SIZE
+    site_limit = _site_max_file_size()
+    if site_limit < limit:
+        limit = site_limit
+    if len(content) > limit:
+        frappe.throw("File is too large. Maximum size is " + str(int(limit / 1048576)) + " MB.")
+    mime_type = declared_mime or "application/octet-stream"
+    msg = _clean_caption(caption)
+    if len(msg) > 2000:
+        frappe.throw("Message is too long (max 2000 characters).")
+    voice_value = str(voice_note or "").lower()
+    is_voice = 1 if voice_value in ("1", "true", "yes") else 0
+    doc = frappe.get_doc({
+        "doctype": "Group Message",
+        "group": group,
+        "sender": user,
+        "message_text": msg,
+        "message_type": "file",
+        "file_name": name,
+        "file_size": len(content),
+        "mime_type": mime_type,
+        "is_voice_note": is_voice,
+        "sent_at": now_datetime()
+    })
+    doc.insert(ignore_permissions=True)
+    stored_name = _safe_filename(doc.name + "-" + name)
+    file_data = save_file_on_filesystem(stored_name, content, content_type=mime_type, is_private=1)
+    file_doc = frappe.get_doc({
+        "doctype": "File",
+        "file_name": stored_name,
+        "file_url": file_data.get("file_url"),
+        "file_size": len(content),
+        "content_hash": get_content_hash(content),
+        "mime_type": mime_type,
+        "is_private": 1,
+        "attached_to_doctype": "Group Message",
+        "attached_to_name": doc.name,
+        "attached_to_field": "attachment_file",
+    }).insert(ignore_permissions=True)
+    frappe.db.set_value("Group Message", doc.name, "attachment_file", file_doc.name, update_modified=False)
+    doc = frappe.get_doc("Group Message", doc.name)
+    _mark_sender_message_read(user, group, doc.creation)
+    frappe.db.commit()
+    payload = _serialize_message(doc, user)
+    _publish_new_message(payload, group, user)
+    return payload
+
+
 @frappe.whitelist()
 def download_group_file(message_name=None, inline=0):
     user = frappe.session.user
@@ -2502,9 +2651,114 @@ def create_group_poll(group=None, question=None, options=None, caption=None):
     frappe.db.set_value("Group Poll", poll_doc.name, "message", message_doc.name, update_modified=False)
     _mark_sender_message_read(user, group, message_doc.creation)
     frappe.db.commit()
-    payload = _serialize_message(message_doc, user)
+    payload = _serialize_message(doc, user)
     _publish_new_message(payload, group, user)
     return payload
+
+
+def _activity_cache_key(group, user):
+    return "msg_activity:" + str(group) + ":" + str(user)
+
+
+def _activity_rate_key(group, user):
+    return "msg_activity_rl:" + str(group) + ":" + str(user)
+
+
+def _publish_activity(group, actor_user, activity):
+    try:
+        frappe.publish_realtime(
+            "messages_activity",
+            {
+                "group": group,
+                "user": actor_user,
+                "activity": activity,
+                "name": _user_display_name(actor_user),
+            },
+            room=group,
+        )
+    except Exception:
+        pass
+
+
+@frappe.whitelist(methods=["POST"])
+def set_activity(group, activity):
+    user = frappe.session.user
+    if user == "Guest":
+        frappe.throw("Please login.", frappe.PermissionError)
+    activity = str(activity or "").strip()
+    if activity not in ACTIVITY_ACTIONS:
+        frappe.throw("Invalid activity.", frappe.ValidationError)
+    _ensure_class_groups_for_request()
+    ensure_default_staff_group()
+    ensure_all_members_group()
+    if not group:
+        frappe.throw("Group is required.", frappe.ValidationError)
+    if not frappe.db.exists("Message Group", group):
+        frappe.throw("Group not found.", frappe.DoesNotExistError)
+    if not is_group_member(user, group):
+        frappe.throw("You are not a member of this group.", frappe.PermissionError)
+    allowed, reason = _can_user_send_in_group(user, group)
+    if not allowed:
+        frappe.throw(reason, frappe.PermissionError)
+    if frappe.cache().get_value(_activity_rate_key(group, user)):
+        return {"ok": True}
+    frappe.cache().set_value(_activity_rate_key(group, user), "1", expires_in_sec=ACTIVITY_RATE_LIMIT_SEC)
+    key = _activity_cache_key(group, user)
+    if activity == "stop":
+        frappe.cache().delete_value(key)
+    else:
+        frappe.cache().set_value(
+            key,
+            {
+                "activity": activity,
+                "name": _user_display_name(user),
+                "timestamp": str(now_datetime()),
+            },
+            expires_in_sec=ACTIVITY_TTL_SEC,
+        )
+    _publish_activity(group, user, None if activity == "stop" else activity)
+    return {"ok": True}
+
+
+@frappe.whitelist(methods=["GET"])
+def get_activity(group):
+    user = frappe.session.user
+    if user == "Guest":
+        frappe.throw("Please login.", frappe.PermissionError)
+    _ensure_class_groups_for_request()
+    ensure_default_staff_group()
+    ensure_all_members_group()
+    if not group:
+        frappe.throw("Group is required.", frappe.ValidationError)
+    if not frappe.db.exists("Message Group", group):
+        frappe.throw("Group not found.", frappe.DoesNotExistError)
+    if not is_group_member(user, group):
+        frappe.throw("You are not a member of this group.", frappe.PermissionError)
+    members = _get_group_member_users(group) or []
+    now = now_datetime()
+    result = {}
+    i = 0
+    while i < len(members):
+        muser = members[i]
+        if muser == user:
+            i = i + 1
+            continue
+        entry = frappe.cache().get_value(_activity_cache_key(group, muser))
+        if entry and isinstance(entry, dict):
+            ts = entry.get("timestamp")
+            if ts:
+                try:
+                    dt = get_datetime(str(ts))
+                    if (now - dt).total_seconds() < ACTIVITY_TTL_SEC:
+                        result[muser] = {
+                            "user": muser,
+                            "name": entry.get("name") or _user_display_name(muser),
+                            "activity": entry.get("activity"),
+                        }
+                except Exception:
+                    pass
+        i = i + 1
+    return result
 
 
 @frappe.whitelist()

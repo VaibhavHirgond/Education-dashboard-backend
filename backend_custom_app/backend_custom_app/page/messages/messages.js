@@ -105,6 +105,58 @@ frappe.pages['messages'].on_page_load = function (wrapper) {
 
     frame.addEventListener('load', syncFrameTheme);
 
+    var previousDeskRoute = '/desk';
+
+    function validDeskPath(path) {
+        var clean = String(path || '').split('?')[0].split('#')[0];
+        return clean === '/desk' || clean.indexOf('/desk/') === 0;
+    }
+
+    function routePathFromHistory(route) {
+        var parts = [];
+        for (var i = 0; i < route.length; i = i + 1) {
+            var part = route[i];
+            if (part === null || part === undefined || typeof part === 'object') {
+                continue;
+            }
+            var text = String(part);
+            if (text) {
+                parts.push(encodeURIComponent(text));
+            }
+        }
+        if (!parts.length) {
+            return '';
+        }
+        return '/desk/' + parts.join('/');
+    }
+
+    function previousDeskRoutePath() {
+        var history = frappe.route_history || [];
+        var i = history.length - 1;
+        while (i >= 0) {
+            var route = history[i];
+            if (route && route.length && route[0] !== 'messages') {
+                var path = routePathFromHistory(route);
+                if (validDeskPath(path)) {
+                    return path;
+                }
+            }
+            i = i - 1;
+        }
+        return '/desk';
+    }
+
+    function publishPreviousDeskRoute() {
+        previousDeskRoute = previousDeskRoutePath();
+        var activeFrame = window.messagesFrameThemeSync && window.messagesFrameThemeSync.frame ? window.messagesFrameThemeSync.frame : frame;
+        if (activeFrame && activeFrame.contentWindow) {
+            activeFrame.contentWindow.backendMessagesPreviousRoute = previousDeskRoute;
+        }
+    }
+
+    window.messagesPreviousDeskRouteSync = publishPreviousDeskRoute;
+    frame.addEventListener('load', publishPreviousDeskRoute);
+
     var messagesRouteKey = 'backend_custom_app.messages.base_route';
     var cleanBaseRoute = window.location.pathname.split('?')[0].split('#')[0];
     if (cleanBaseRoute.indexOf('/desk/') === 0) {
@@ -139,11 +191,13 @@ frappe.pages['messages'].on_page_load = function (wrapper) {
         }
     }
     syncFrame();
+    publishPreviousDeskRoute();
     if (!window.messages_frame_sync_bound) {
         window.messages_frame_sync_bound = true;
         frappe.router.on('change', function(router) {
             if (router.current_route && router.current_route[0] === 'messages') {
                 syncFrame();
+                publishPreviousDeskRoute();
             }
         });
     }
@@ -159,4 +213,10 @@ frappe.pages['messages'].on_page_load = function (wrapper) {
 
     fitFrame();
     $(window).off('resize.messagesFrame').on('resize.messagesFrame', fitFrame);
+};
+
+frappe.pages['messages'].on_page_show = function () {
+    if (window.messagesPreviousDeskRouteSync) {
+        window.messagesPreviousDeskRouteSync();
+    }
 };

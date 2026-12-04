@@ -1,7 +1,7 @@
 
 frappe.pages['education-dashboard'].on_page_load = function (wrapper) {
-    $.getScript('/assets/backend_custom_app/js/desk_dashboard_topbar.js?v=1').done(function () {
-        backendDashboardTopbarCreate()
+    $.getScript('/assets/backend_custom_app/js/desk_dashboard_topbar.js?v=6').done(function () {
+        backendDashboardTopbarCreate(frappe.pages['education-dashboard'], 'User')
     })
     const page = frappe.ui.make_app_page({
         parent: wrapper,

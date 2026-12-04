@@ -80,6 +80,9 @@ def get_admin_dashboard(
         "docstatus": "Submitted",
     }
 
+    fees_monthly = _fees_monthly(period)
+    attendance_monthly = _attendance_monthly(period)
+
     return {
         "period": period,
         "students": _students_summary(period, student_scope),
@@ -87,11 +90,70 @@ def get_admin_dashboard(
         "fees": _fees_summary(period),
         "attendance": _attendance_summary(period),
         "charts": {
-            "fees_collected": _fees_monthly(period),
-            "attendance": _attendance_monthly(period),
+            "fees_collected": fees_monthly,
+            "attendance": attendance_monthly,
         },
+        "trends": _admin_trends(period, attendance_monthly, fees_monthly),
         "generated_at": nowdate(),
     }
+
+
+def _admin_trends(period: dict, attendance_monthly: list, fees_monthly: list) -> dict:
+    """Real per-month trend series (numbers, no dummy data) for key-metric sparklines.
+
+    ``students`` = submitted present student-days per month,
+    ``teachers`` = distinct linked employees present per month (empty when no HR data),
+    ``fees`` = fee collections per month,
+    ``attendance`` = monthly attendance percentage (months with no records omitted).
+    """
+    return {
+        "students": [int(month.get("present_days") or 0) for month in attendance_monthly],
+        "teachers": _teachers_monthly(period),
+        "fees": [flt(month.get("amount"), 2) for month in fees_monthly],
+        "attendance": [
+            month.get("percentage")
+            for month in attendance_monthly
+            if month.get("percentage") is not None
+        ],
+    }
+
+
+def _teachers_monthly(period: dict) -> list:
+    """Distinct linked instructor-employees marked Present per month (real series, no dummy data)."""
+    employees = [name for name in _instructor_employees() if name]
+
+    if not employees or not frappe.db.exists("DocType", "Attendance"):
+        return []
+
+    months = list(_iter_months(period["from_date"], period["to_date"]))
+
+    rows = frappe.get_all(
+        "Attendance",
+        filters={
+            "docstatus": 1,
+            "employee": ["in", employees],
+            "attendance_date": ["between", [period["from_date"], period["to_date"]]],
+            "status": ["in", ["Present", "Absent"]],
+        },
+        fields=["employee", "attendance_date", "status"],
+        limit_page_length=100000,
+    )
+
+    best = {}
+    for row in rows:
+        key = (row.employee, row.attendance_date)
+        if key not in best or (row.status == "Present" and best[key].status != "Present"):
+            best[key] = row
+
+    present_by_month = {month: set() for month in months}
+    for row in best.values():
+        if row.status != "Present" or not row.attendance_date:
+            continue
+        month = getdate(row.attendance_date).strftime("%Y-%m")
+        if month in present_by_month:
+            present_by_month[month].add(row.employee)
+
+    return [len(present_by_month[month]) for month in months]
 
 
 # ---------------------------------------------------------------------------
